@@ -86,4 +86,7 @@ protocol-level bugs, all fixed in `src/CMP/sftp.c`:
   including the new `multi_client_order` regression test.
 - PS5 payload ELF rebuilt with `prospero-clang` (`make PS5_PAYLOAD_SDK=...`);
   only the pre-existing `g_lnc_saw_title` warning.
-- Real-PS5 re-test of all three fixes: pending.
+- Real-PS5 re-test of all three fixes: **passed** (2027-01-01) — `Test SFTP`
+  OK against the Debian OpenSSH 9.2p1 server (host-key fingerprint
+  `SHA256:i72VSZLJ+4HZQtrvoUIo03Zm3HSN8DufRdoZwMWJzCk`, matching the server's
+  ECDSA key), and a bulk title backup of PPSA28038 uploaded to the server.

@@ -385,8 +385,8 @@ Phase 1 was implemented and verified on the host; Phase 2 was intentionally skip
 - `node --check src/i18n/*.js`: all valid.
 
 ### Remaining Before Release
-1. **PS5 payload ELF build:** `/opt/ps5-payload-sdk` is outside the sandbox mount. Remove the host Linux x86-64 `build/libbearssl.a` (or run `make clean`) before `make PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk` so BearSSL is rebuilt with `prospero-clang`.
-2. **Real PS5 hardware validation:** Test `Test SFTP`, single/title/auto backups, large save streaming, and host-key rotation/reset against real SSH servers.
+1. **PS5 payload ELF build — done (2027-01-01):** built with `prospero-clang` after removing the host Linux x86-64 `build/libbearssl.a` (the ABI gotcha in AGENTS.md still applies on every host/PS5 build swap).
+2. **Real PS5 hardware validation — partially done (2027-01-01):** `Test SFTP` and a bulk title backup (PPSA28038) verified against a Debian OpenSSH 9.2p1 server. Still to validate: auto-backup on game close, large-save (>50 MiB) streaming, and host-key rotation/reset.
 
 ### PS5 Hardware Test Fixes (2027-01-01, after host verification)
 
