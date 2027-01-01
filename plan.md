@@ -386,7 +386,7 @@ Phase 1 was implemented and verified on the host; Phase 2 was intentionally skip
 
 ### Remaining Before Release
 1. **PS5 payload ELF build — done (2027-01-01):** built with `prospero-clang` after removing the host Linux x86-64 `build/libbearssl.a` (the ABI gotcha in AGENTS.md still applies on every host/PS5 build swap).
-2. **Real PS5 hardware validation — partially done (2027-01-01):** `Test SFTP` and a bulk title backup (PPSA28038) verified against a Debian OpenSSH 9.2p1 server. Still to validate: auto-backup on game close, large-save (>50 MiB) streaming, and host-key rotation/reset.
+2. **Real PS5 hardware validation — partially done (2027-01-01):** `Test SFTP`, a bulk title backup (PPSA28038, a 127 MB save), and host-key rotation/reset verified against a Debian OpenSSH 9.2p1 server. Still to validate: auto-backup on game close.
 
 ### PS5 Hardware Test Fixes (2027-01-01, after host verification)
 

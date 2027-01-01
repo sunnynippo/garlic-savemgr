@@ -90,3 +90,7 @@ protocol-level bugs, all fixed in `src/CMP/sftp.c`:
   OK against the Debian OpenSSH 9.2p1 server (host-key fingerprint
   `SHA256:i72VSZLJ+4HZQtrvoUIo03Zm3HSN8DufRdoZwMWJzCk`, matching the server's
   ECDSA key), and a bulk title backup of PPSA28038 uploaded to the server.
+- Large-save streaming: **passed** — the PPSA28038 backup is a 127 MB save,
+  uploaded over SFTP without stalling or RAM pressure.
+- Host-key rotation/reset: **passed** — a rotated server key is rejected and
+  Reset Host Key re-trusts it.
