@@ -387,3 +387,18 @@ Phase 1 was implemented and verified on the host; Phase 2 was intentionally skip
 ### Remaining Before Release
 1. **PS5 payload ELF build:** `/opt/ps5-payload-sdk` is outside the sandbox mount. Remove the host Linux x86-64 `build/libbearssl.a` (or run `make clean`) before `make PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk` so BearSSL is rebuilt with `prospero-clang`.
 2. **Real PS5 hardware validation:** Test `Test SFTP`, single/title/auto backups, large save streaming, and host-key rotation/reset against real SSH servers.
+
+### PS5 Hardware Test Fixes (2027-01-01, after host verification)
+
+Real-PS5 testing against a Debian OpenSSH 9.2p1 server surfaced three connect
+bugs, fixed in `src/CMP/sftp.c` (full details in `TEST_RESULTS.md`):
+
+1. **Negotiation order** — RFC 4253 §7.1 requires scanning the *client's*
+   algorithm lists first; the server-first order caused a host-key algorithm
+   mismatch whenever server preference differed from client preference.
+2. **Auth** — probe with `none` to get the server's authoritative method list,
+   then use `password` or `keyboard-interactive` (RFC 4256); publickey-only
+   servers get a clear error instead of a confusing failure.
+3. **Channel open** — OpenSSH sends `hostkeys-00@openssh.com` right after
+   auth; `GLOBAL_REQUEST` is now handled unconditionally and the
+   `CHANNEL_OPEN_CONFIRMATION` wait is a tolerant loop.

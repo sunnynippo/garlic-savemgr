@@ -42,3 +42,48 @@
 
 ### Android Tests
 - **Not run** — out of scope for Phase 1.
+
+---
+
+## 2027-01-01 — PS5 Hardware Testing: Three SFTP Connect Fixes
+
+Real-PS5 testing against a Debian OpenSSH 9.2p1 SFTP server surfaced three
+protocol-level bugs, all fixed in `src/CMP/sftp.c`:
+
+1. **Algorithm negotiation order (RFC 4253 §7.1).** `ssh_kex()` passed
+   `(server_list, client_algs)` to `sftp_pick_algo()`, so a server offering
+   `rsa-sha2-512` before `ecdsa-sha2-nistp256` made the server pick
+   `ecdsa-sha2-nistp256` (first match in *its* order) while the client expected
+   `rsa-sha2-512` → "Host-key signature algorithm mismatch". Fixed by scanning
+   the client's lists first (`KEX_ALGS`, `HOSTKEY_ALGS`, `CIPHER_ALGS`,
+   `MAC_ALGS`, `COMP_ALGS`). Regression test: `multi_client_order` in
+   `tests/sftp_integration.py` (sshd advertising the reverse of client
+   preference).
+
+2. **Auth method discovery + keyboard-interactive.** The server's
+   `USERAUTH_FAILURE` name-list is authoritative: OpenSSH omits methods
+   disabled by config/Match/PAM. `ssh_auth()` now probes with `none` first and
+   then uses `password` or `keyboard-interactive` (RFC 4256 — every prompt
+   answered with the password) depending on the list; publickey-only servers
+   get a clear error, and servers with no method list fall back to a direct
+   password attempt. (The PS5 server authenticates via keyboard-interactive —
+   the same path FileZilla and `sftp -o PreferredAuthentications=
+   keyboard-interactive` use.)
+
+3. **`hostkeys-00@openssh.com` before channel-open confirmation.** OpenSSH's
+   sshd sends a global request advertising its host keys right after auth
+   (`notify_hostkeys()` in sshd-session.c). The channel-open wait was a single
+   recv expecting `SSH_MSG_CHANNEL_OPEN_CONFIRMATION` → "Expected
+   SSH_MSG_CHANNEL_OPEN_CONFIRMATION". Fixed by handling `GLOBAL_REQUEST`
+   unconditionally in `ssh_handle_transport_msg()` (reply `REQUEST_FAILURE`
+   when `want_reply=1`) and making the channel-open wait a loop that tolerates
+   interleaved transient packets.
+
+### Verification
+
+- `tests/sftp_test.c` (`-Wall -Wextra`): passed (0 warnings).
+- `tests/sftp_integration.py` (OpenSSH sshd loopback): all checks passed,
+  including the new `multi_client_order` regression test.
+- PS5 payload ELF rebuilt with `prospero-clang` (`make PS5_PAYLOAD_SDK=...`);
+  only the pre-existing `g_lnc_saw_title` warning.
+- Real-PS5 re-test of all three fixes: pending.
