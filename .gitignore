@@ -13,3 +13,7 @@ AGENTS.md
 agents.md
 tests/__pycache__/
 compile_commands.json
+
+# Local planning files (not shared)
+plan.md
+PLAN.md
