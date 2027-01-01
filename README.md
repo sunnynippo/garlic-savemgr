@@ -16,6 +16,60 @@ The interface follows your browser's language preferences. Choose a language und
 instance on your PS5. Use the [Android release](https://github.com/earthonion/garlic-savemgr/releases/tag/android-v2.0.2)
 to install the app on Android 10 or newer.
 
+## Save editor plugins
+
+Open **Plugins** in the SaveMgr web interface. The built-in GTA VI editor changes pocket cash for Lucia and Jason when their wallet rows exist. If both wallets are empty, it can edit the safehouse stash when that storage box is present. It uses the JSAV layout and cash rules from [Save Garage](https://github.com/NotHGM/save-garage) by NotHGM and contributors. See its [NOTICE](https://github.com/NotHGM/save-garage/blob/main/NOTICE) and GPLv3 license.
+
+Select an editor to see the compatible slots for the current console profile. For GTA VI, **Autosave · memory.dat** opens in the same editor as a manual story slot. The editor checks the 2,080,000-byte autosave limit after trimming excess padding. Select a slot to mount it and load the editor. Review the value changes before applying them. SaveMgr downloads a backup, checks the original bytes before replacing the file, and unmounts the save to finalize the change.
+
+### Creating a community editor
+
+Use **Install JavaScript plugin** to load a file like this example for a fictional game. Version 1 definitions describe unsigned integer fields and contain no executable code. The browser stores definitions locally.
+
+```json
+{
+  "version": 1,
+  "name": "Example coins",
+  "titleId": "PPSA12345",
+  "file": "data.bin",
+  "magic": "41424344",
+  "fields": [
+    {"label": "Coins", "type": "u16le", "offset": 4, "min": 0, "max": 999}
+  ]
+}
+```
+
+The example matches a file beginning with ASCII `ABCD`. The title ID must match the library entry and the exact filename must exist at the root of the mounted save. Offsets are zero-based bytes. Choose `u8`, `u16le`, `u16be`, `u32le` or `u32be`. The suffix specifies little or big endian. Fields must fit the file, avoid the 2–32 byte signature, and never overlap. Bounds default to the type's full range.
+
+A version 1 plugin can describe up to 64 fields. Definitions are limited to 32 KiB and saves to 16 MiB. Use version 1 for a simple format with fixed offsets and no checksum or dependent fields.
+
+### JavaScript plugins
+
+JavaScript plugins are standalone `.js` ES modules with no JSON wrapper. Use them to build custom editor forms, select and mount saves, inspect files, create backups, edit structured formats, replace files through SaveMgr, and unmount. **JavaScript plugins are executable code: install only plugins you trust.** Direct DOM, `fetch`, `XMLHttpRequest`, `WebSocket`, `importScripts` and worker shutdown are unavailable. All native operations go through SaveMgr.
+
+```js
+export async function run(api) {
+  const [save] = await api.listSaves();
+  await api.mount(save);
+  try {
+    await api.backup();
+    const bytes = await api.read('data.bin');
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    view.setUint32(4, 99999, true);
+    await api.download('modified.bin', bytes);
+    await api.write('data.bin', bytes);
+  } finally {
+    await api.unmount();
+  }
+}
+```
+
+Install a `.js` file through **Plugins → Install JavaScript plugin**, open it, then select **Run JavaScript plugin**. Execution stops after 120 seconds. Source is limited to 128 KiB and input/output files to 16 MiB. SaveMgr always unmounts after execution and retains control of backups, original-byte verification, second-layer handling, atomic replacement, and finalization.
+
+See [PLUGINS.md](PLUGINS.md) for the complete agent-oriented API and safety contract, and [examples/gta_money.js](examples/gta_money.js) for a full example using the same public API.
+
+To run the cash comparison with a local checkout of Save Garage and Node.js installed, use `python3 tests/plugin_parity.py /path/to/save-garage`. The test generates synthetic saves and compares the complete files.
+
 ## Local UI tests
 
 The Playwright suite mocks the native API and checks ZIP encryption, SFO geometry recovery, and import success/error reporting. Run it locally with Node.js 18 or newer:

@@ -6,6 +6,9 @@ const bundle = path.join(__dirname, '..', 'src', 'i18n');
 const scripts = fs.readdirSync(bundle).filter(name => name.endsWith('.js'))
     .map(name => fs.readFileSync(path.join(bundle, name), 'utf8')).join('\n');
 const ui = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui.html'), 'utf8')
+  .replace('"__PLUGINS__";', () => fs.readFileSync(path.join(__dirname, '..', 'src', 'plugins.js'), 'utf8'))
+  .replace('"__GTA_MONEY_PLUGIN__";', () => `const GarlicGtaMoneyPlugin = ${JSON.stringify({version: 3,
+    name: 'GTA VI · Pocket cash', code: fs.readFileSync(path.join(__dirname, '..', 'examples', 'gta_money.js'), 'utf8')})};`)
   .replace('"__MARKDOWN_IT__";', () => fs.readFileSync(path.join(__dirname, '..', 'third_party',
     'markdown-it', 'markdown-it-15.2.1.min.js'), 'utf8'))
   .replace('"__I18N_DICTIONARIES__";', () => scripts);
@@ -127,7 +130,7 @@ async function openApp(page, handlers = {}) {
       return route.fulfill({ contentType: 'text/html', body: ui });
     if (url.pathname === '/api/users')
       return json(route, { users: [{ id: '18c60ea3', name: 'test-user' }] });
-    if (url.pathname === '/api/saves') return json(route, { saves: [] });
+    if (url.pathname === '/api/saves' && !handlers[url.pathname]) return json(route, { saves: [] });
     if (url.pathname === '/api/transfer_begin')
       return json(route, { ok: true, id: '0123456789abcdef' });
     const handler = handlers[url.pathname];
@@ -183,6 +186,109 @@ const oldChives = {
   },
 };
 
+for (const withImage of [false, true]) {
+  test(`local region change updates the sidecar in a ${withImage ? 'ZIP' : 'folder'} copy`, async ({ page }) => {
+    await openApp(page);
+    const original = { ...oldChives, title_id: 'PPSA12345', extra: { label: 'keep' } };
+    const sfo = makeSfo(0x0004, 8);
+    const zip = storedZip([['PS5IMAGE', 'image'], ['sce_sys/param.sfo', sfo],
+      ['chives.json', JSON.stringify(original)]]);
+    const result = page.evaluate(async ({ withImage, zip, sfo, original }) => {
+      const decode = bytes => Uint8Array.from(atob(bytes), c => c.charCodeAt(0));
+      if (withImage) {
+        const [save] = await prepareEncryptZips([new File([decode(zip)], 'save.zip')]);
+        const files = await extractOnlineZip(save.imgFile);
+        return JSON.parse(await files.find(f => f.name === 'chives.json').text());
+      }
+      const files = [
+        new File([decode(sfo)], 'sce_sys/param.sfo'),
+        new File([JSON.stringify(original)], 'chives.json'),
+      ];
+      files[0]._path = 'save/sce_sys/param.sfo';
+      const platform = await detectEncryptPlatform(files);
+      const prepared = await preparePfsFiles(files, platform.titleId, false, platform, true);
+      if ((await files[1].text()) !== JSON.stringify(original)) throw new Error('Original sidecar changed');
+      return JSON.parse(prepared.metadata);
+    }, { withImage, zip: zip.toString('base64'), sfo: sfo.toString('base64'), original });
+    await expect(page.locator('#cmYes').locator('../..')).toContainText('PPSA12345');
+    await expect(page.locator('#cmYes').locator('../..')).toContainText('PPSA25642');
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download corrected chives.json' }).click();
+    const file = await download;
+    expect(file.suggestedFilename()).toBe('chives.json');
+    expect(JSON.parse(fs.readFileSync(await file.path(), 'utf8'))).toEqual({ ...original, title_id: 'PPSA25642' });
+    await page.locator('#cmYes').click();
+    const actual = await result;
+    expect(actual.title_id).toBe('PPSA25642');
+    expect(actual.encrypted_name).toBe(original.encrypted_name);
+    if (withImage) expect(actual).toEqual({ ...original, title_id: 'PPSA25642' });
+  });
+}
+
+test('unconfirmed region changes and mismatched online metadata are rejected', async ({ page }) => {
+  await openApp(page);
+  const result = page.evaluate(async metadata => {
+    const files = [new File([JSON.stringify(metadata)], 'chives.json')];
+    const check = local => readChives(files, 'PPSA25642', false, local).then(() => '', e => e.message);
+    return [await check(false), await check(true)];
+  }, { ...oldChives, title_id: 'PPSA12345' });
+  await page.locator('#cmNo').click();
+  expect(await result).toEqual(Array(2).fill('chives.json title_id does not match param.sfo'));
+});
+
+test('matching title IDs skip the region prompt', async ({ page }) => {
+  await openApp(page);
+  const actual = await page.evaluate(async metadata => {
+    const original = JSON.stringify(metadata);
+    const file = new File([original], 'chives.json');
+    const result = await readChives([file], metadata.title_id, false, true);
+    return { corrected: result.corrected ? await result.corrected.text() : null,
+      originalUnchanged: (await file.text()) === original };
+  }, oldChives);
+  expect(actual).toEqual({ corrected: null, originalUnchanged: true });
+  await expect(page.locator('#confirmModal')).toHaveCount(0);
+});
+
+test('multi-slot region repairs keep independent sidecar metadata', async ({ page }) => {
+  await openApp(page);
+  const slots = [
+    { old: 'PPSA12345', current: 'PPSA25642', name: 'sdimg_FIRST', marker: 'first' },
+    { old: 'PPSA54321', current: 'PPSA38500', name: 'sdimg_SECOND', marker: 'second' },
+  ];
+  const result = page.evaluate(async ({ slots, base }) => {
+    window.regionSlotResults = [];
+    window.regionSlotRun = (async () => {
+      for (const slot of slots) {
+        const metadata = { ...base, title_id: slot.old, encrypted_name: slot.name,
+          pfs: { ...base.pfs, block_count: slot.marker === 'first' ? 1024 : 2048 },
+          extra: { marker: slot.marker } };
+        const original = JSON.stringify(metadata);
+        const file = new File([original], 'chives.json');
+        const corrected = await readChives([file], slot.current, false, true);
+        window.regionSlotResults.push({ info: corrected.info,
+          corrected: JSON.parse(await corrected.corrected.text()),
+          originalUnchanged: (await file.text()) === original });
+      }
+      return window.regionSlotResults;
+    })();
+    return window.regionSlotRun;
+  }, { slots, base: oldChives });
+  for (let i = 0; i < slots.length; i++) {
+    await expect(page.locator('#confirmModal')).toContainText(slots[i].old);
+    await expect(page.locator('#confirmModal')).toContainText(slots[i].current);
+    await page.locator('#cmYes').click();
+  }
+  const actual = await result;
+  for (let i = 0; i < slots.length; i++) {
+    const expected = { ...oldChives, title_id: slots[i].current, encrypted_name: slots[i].name,
+      pfs: { ...oldChives.pfs, block_count: slots[i].marker === 'first' ? 1024 : 2048 },
+      extra: { marker: slots[i].marker } };
+    expect(actual[i].info).toEqual(expected);
+    expect(actual[i].corrected).toEqual(expected);
+    expect(actual[i].originalUnchanged).toBe(true);
+  }
+});
+
 for (const legacy of [false, true]) {
   test(`Encrypt accepts a ZIP and ${legacy ? 'keeps the fallback name without' : 'preserves'} encrypted_name`, async ({ page }) => {
     let uploaded = false;
@@ -217,11 +323,12 @@ for (const [label, format, width] of [
   ['0x0404 four-byte', 0x0404, 4],
 ]) {
   test(`folder encryption recovers legacy geometry from ${label} SFO fields`, async ({ page }) => {
-    let geometry = null;
+    let geometry = null, allocated = null;
     const uploads = [];
     await openApp(page, {
-      '/api/create_pfs': async route => {
+      '/api/create_pfs': async (route, url) => {
         geometry = route.request().postDataJSON();
+        allocated = Number(url.searchParams.get('allocated'));
         await json(route, { ok: true, key_recovered: true, native_allocation: true });
       },
       '/api/upload_file': async (route, url) => {
@@ -265,6 +372,7 @@ for (const [label, format, width] of [
       fs_ext: 165,
     });
     expect(geometry.original_image_size_bytes).toBe(21626880);
+    expect(allocated).toBe(3 * 65536);
     expect(uploads).toEqual(['sce_sys/param.sfo', 'sce_sys/keystone', 'ue4savegame.dpx.sav']);
     await expect(page.locator('#log')).toContainText('Recovered PFS geometry from param.sfo');
   });
@@ -562,7 +670,7 @@ test('automatic-backup format defaults to encrypted and survives save', async ({
     backup_targets: { local: { enabled: true, path: '/data/garlic/backups' } },
     google_drive: {},
   };
-  let saved = null;
+  let saved = null, reads = 0;
   await openApp(page, {
     '/api/settings/cloud': async route => {
       if (route.request().method() === 'POST') {
@@ -570,6 +678,7 @@ test('automatic-backup format defaults to encrypted and survives save', async ({
         config.auto_backup = saved.auto_backup;
         return json(route, { ok: true });
       }
+      reads++;
       return json(route, { config });
     },
   });
@@ -578,11 +687,13 @@ test('automatic-backup format defaults to encrypted and survives save', async ({
   await expect(format).toHaveValue('encrypted');
   for (const [value, decrypted, both] of [['decrypted', true, false], ['both', false, true], ['encrypted', false, false]]) {
     saved = null;
+    const completedReads = reads;
     await format.selectOption(value);
     const reloaded = page.waitForResponse(r => r.url().endsWith('/api/settings/cloud') && r.request().method() === 'GET');
     await page.getByRole('button', { name: 'Save Settings', exact: true }).click();
     await expect.poll(() => saved && [saved.auto_backup.decrypted, saved.auto_backup.both]).toEqual([decrypted, both]);
     await reloaded;
+    await expect.poll(() => reads).toBeGreaterThan(completedReads);
     await expect(format).toHaveValue(value);
   }
 });
@@ -644,7 +755,7 @@ test('title backup, export, dump and delete actions use the selected console use
     window.__titleUrls = [];
     window.__driveNames = [];
     window.__dlNames = [];
-    globalThis.dl = (blob, name) => { window.__dlNames.push(name); };
+    globalThis.dl = (_blob, name) => { window.__dlNames.push(name); };
     globalThis.googleDriveBackup = async (url, name) => {
       window.__titleUrls.push(url);
       window.__driveNames.push(name);
@@ -695,30 +806,32 @@ test('title backup, export, dump and delete actions use the selected console use
 
 test('USB saves show source profile labels and import all stays within one profile', async ({ page }) => {
   const imports = [];
+  const usbSaves = [
+    { title_id: 'PPSA00001', save_name: 'sdimg_X', uid: '', type: 'ps5', usb: true, backup: false,
+      path: '/mnt/usb0/PS5/SAVEDATA/GARLIC/PPSA00001/sdimg_X' },
+    { title_id: 'PPSA00001', save_name: 'sdimg_X', uid: '18c60ea3', type: 'ps5', usb: true, backup: false,
+      path: '/mnt/usb0/PS5/SAVEDATA/GARLIC/18c60ea3/PPSA00001/sdimg_X' },
+    { title_id: 'PPSA00001', save_name: 'sdimg_X', uid: 'aabbccdd', type: 'ps5', usb: true, backup: false,
+      path: '/mnt/usb0/PS5/SAVEDATA/GARLIC/aabbccdd/PPSA00001/sdimg_X' },
+  ];
   await openApp(page, {
+    '/api/saves': route => json(route, { saves: usbSaves }),
     '/api/import_usb_save': (route, url) => {
       imports.push({ idx: url.searchParams.get('idx'), uid: url.searchParams.get('uid') });
       return json(route, { ok: true, title_id: 'PPSA00001', dir_name: 'X' });
     },
   });
-  await page.evaluate(() => {
+  await page.evaluate(usbSaves => {
     users = [{ id: '18c60ea3', name: 'user1' }, { id: 'aabbccdd', name: 'user2' }];
     curUid = 'aabbccdd';
     $('curuser').removeAttribute('data-i18n');
     $('curuser').textContent = 'user2';
-    window.__usbSaves = [
-      { title_id: 'PPSA00001', save_name: 'sdimg_X', uid: '', type: 'ps5', usb: true, backup: false,
-        path: '/mnt/usb0/PS5/SAVEDATA/GARLIC/PPSA00001/sdimg_X' },
-      { title_id: 'PPSA00001', save_name: 'sdimg_X', uid: '18c60ea3', type: 'ps5', usb: true, backup: false,
-        path: '/mnt/usb0/PS5/SAVEDATA/GARLIC/18c60ea3/PPSA00001/sdimg_X' },
-      { title_id: 'PPSA00001', save_name: 'sdimg_X', uid: 'aabbccdd', type: 'ps5', usb: true, backup: false,
-        path: '/mnt/usb0/PS5/SAVEDATA/GARLIC/aabbccdd/PPSA00001/sdimg_X' },
-    ];
+    window.__usbSaves = usbSaves;
     S = window.__usbSaves;
     usbDrawerOpen = true;
     exG.add('usb:PPSA00001');
     renderL();
-  });
+  }, usbSaves);
   const list = page.locator('#svs');
   await expect(list).toContainText('profile unknown');
   await expect(list).toContainText('user1 (18c60ea3)');
@@ -1273,4 +1386,280 @@ test('SFTP progress labels and config errors are mapped', async ({ page }) => {
   expect(res.err1).toBe('SFTP host/user/pass are required');
   expect(res.err2).toBe('Invalid SFTP port');
   expect(res.err3).toBe('SFTP backup target is not enabled');
+});
+
+const pluginExample = {
+  version: 1, name: 'Example editor', titleId: 'PPSA25642', file: 'data.bin', magic: 'ABCD',
+  fields: [{label: 'Coins', offset: 2, type: 'u16le', min: 0, max: 1000}],
+};
+
+const pluginSave = {
+  title_id: pluginExample.titleId, uid: '18c60ea3', type: 'ps5', save_name: 'sdimg_Coins',
+  title_name: 'Example', usb: false, backup: false, mtime: 1700000000,
+};
+
+test('plugin page presents the GTA money editor as an example JavaScript plugin', async ({ page }) => {
+  let mounts = 0;
+  await openApp(page, {
+    '/api/saves': route => json(route, {saves: [pluginSave]}),
+    '/api/mount': route => { mounts++; return json(route, {error: 'Unexpected mount'}); },
+  });
+  await page.setViewportSize({width: 400, height: 850});
+  await page.waitForFunction(() => S.length === 1 && drawerOpen);
+  await page.locator('.hamburger').click();
+  await page.locator('#mobmenu [data-tab="plugins"]').click();
+  await expect(page.locator('#pluginAdd')).toContainText('Install JavaScript plugin');
+  await expect(page.locator('#pluginList button').first()).toContainText('GTA VI');
+  await expect(page.locator('#pluginList .plugin-count').first()).toHaveText('JS');
+  await page.locator('#pluginList button').first().click();
+  await expect(page.locator('#pluginRun')).toBeVisible();
+  await expect(page.locator('#pluginSaves')).toHaveCount(0);
+  await expect(page.locator('#pluginRemove')).toHaveCount(0);
+  await page.locator('#pluginBrowse').click();
+  await expect(page.locator('#pluginList')).toBeVisible();
+  expect(mounts).toBe(0);
+});
+
+test('community plugins persist and edit only the declared bytes', async ({ page }) => {
+  let bytes = [0, 0, 12, 0, 55];
+  await openApp(page, {
+    '/api/saves': route => json(route, {saves: [{...pluginSave, title_id: 'PPSA11111'}, pluginSave]}),
+    '/api/mount': (route, url) => {
+      expect(url.searchParams.get('idx')).toBe('1');
+      return json(route, {title_id: pluginSave.title_id, files: [{name: 'data.bin', size: 5}]});
+    },
+    '/api/plugins/read': route => route.fulfill({contentType: 'application/octet-stream', body: Buffer.from(bytes)}),
+  });
+  const tab = page.locator('nav [data-tab="plugins"]');
+  await tab.click();
+  const install = plugin => page.locator('#pluginFile').setInputFiles({
+    name: 'example.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(plugin)),
+  });
+  await install({...pluginExample, fields: [...pluginExample.fields, {...pluginExample.fields[0], offset: 3}]});
+  await expect(page.locator('#pluginInstallStatus')).toContainText('Invalid');
+  await install(pluginExample);
+  await expect(page.locator('#pluginList button')).toHaveCount(2);
+  await page.reload();
+  await tab.click();
+  await page.locator('#pluginList button').last().click();
+  await expect(page.locator('#pluginList button').last()).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#pluginList')).toBeVisible();
+  const slot = page.locator('#pluginSaves button');
+  await expect(slot).toHaveCount(1);
+  await slot.click();
+  await expect(page.locator('#pluginStatus')).toContainText('cannot read');
+  bytes = [0xab, 0xcd, 12, 0, 55];
+  await slot.click();
+  const field = page.locator('#pluginFields input');
+  await expect(field).toHaveValue('12');
+  await expect(page.locator('.plugin-current')).toHaveText('12');
+  await expect(page.locator('#pluginList')).toBeVisible();
+  const download = page.locator('#pluginFields button').first();
+  await field.fill('1001');
+  await expect(download).toBeDisabled();
+  await field.fill('999');
+  const result = page.waitForEvent('download');
+  await download.click();
+  expect(fs.readFileSync(await (await result).path())).toEqual(Buffer.from([0xab, 0xcd, 231, 3, 55]));
+  await page.locator('#pluginBack').click();
+  await page.locator('#pluginRemove').click();
+  await expect(page.locator('#pluginList button')).toHaveCount(1);
+});
+
+test('plugin reopens the selected mounted slot after a page reload without remounting', async ({ page }) => {
+  const save = {...pluginSave, path: '/saves/selected'};
+  let mounts = 0;
+  await openApp(page, {
+    '/api/saves': route => json(route, {saves: [save]}),
+    '/api/status': route => json(route, {mounted: true, save_path: save.path}),
+    '/api/files': route => json(route, {files: [{name: 'data.bin', size: 5}]}),
+    '/api/mount': route => { mounts++; return json(route, {error: 'Unexpected mount'}); },
+    '/api/plugins/read': route => route.fulfill({
+      contentType: 'application/octet-stream', body: Buffer.from([0xab, 0xcd, 12, 0, 55]),
+    }),
+  });
+  await page.evaluate(plugin => localStorage.setItem('garlic_editors_v1', JSON.stringify([plugin])), pluginExample);
+  await page.locator('nav [data-tab="plugins"]').click();
+  await page.locator('#pluginList button').last().click();
+  await page.locator('#pluginSaves button').click();
+  await expect(page.locator('#pluginFields input')).toHaveValue('12');
+  expect(mounts).toBe(0);
+});
+
+test('mounted plugin edits require confirmation and include the original bytes', async ({ page }) => {
+  const original = Buffer.from([0xab, 0xcd, 12, 0, 55]);
+  let body, unmounted = false;
+  await openApp(page, {
+    '/api/saves': route => json(route, {saves: [pluginSave]}),
+    '/api/mount': route => json(route, {title_id: pluginSave.title_id, files: [{name: 'data.bin', size: 5}]}),
+    '/api/plugins/read': route => route.fulfill({contentType: 'application/octet-stream', body: original}),
+    '/api/plugins/apply': route => {
+      body = route.request().postDataBuffer();
+      return json(route, {ok: true});
+    },
+    '/api/unmount': route => { unmounted = true; return json(route, {ok: true}); },
+  });
+  await page.evaluate(plugin => localStorage.setItem('garlic_editors_v1', JSON.stringify([plugin])), pluginExample);
+  await page.locator('nav [data-tab="plugins"]').click();
+  await page.locator('#pluginList button').last().click();
+  await page.locator('#pluginSaves button').click();
+  await page.locator('#pluginFields input').fill('12');
+  const apply = page.locator('#pluginFields button').last();
+  await expect(apply).toBeDisabled();
+  await page.locator('#pluginFields input').fill('42');
+  await apply.click();
+  await page.locator('#cmNo').click();
+  expect(body).toBeUndefined();
+  await apply.click();
+  const backup = page.waitForEvent('download');
+  await page.locator('#cmYes').click();
+  expect(fs.readFileSync(await (await backup).path())).toEqual(original);
+  await expect.poll(() => body).toEqual(Buffer.concat([original, Buffer.from([0xab, 0xcd, 42, 0, 55])]));
+  await expect.poll(() => unmounted).toBe(true);
+  await expect(page.locator('#pluginSaves button')).toHaveCount(1);
+});
+
+const executablePlugin = {
+  version: 3,
+  name: 'Executable editor',
+  code: `export async function run(api) {
+    const [save] = await api.listSaves();
+    await api.mount(save);
+    const bytes = await api.read('data.bin');
+    bytes[2] = 42;
+    await api.download('modified.bin', bytes);
+    await api.write('data.bin', bytes);
+    await api.unmount();
+  }`,
+};
+
+test('JavaScript plugins edit, download and apply through the host API', async ({ page }) => {
+  const original = Buffer.from([0xab, 0xcd, 12, 0, 55]);
+  let body, unmounted = false;
+  await openApp(page, {
+    '/api/saves': route => json(route, {saves: [pluginSave]}),
+    '/api/mount': route => json(route, {title_id: pluginSave.title_id, files: [{name: 'data.bin', size: 5}]}),
+    '/api/plugins/read': route => route.fulfill({contentType: 'application/octet-stream', body: original}),
+    '/api/plugins/apply': route => {
+      body = route.request().postDataBuffer();
+      return json(route, {ok: true});
+    },
+    '/api/unmount': route => { unmounted = true; return json(route, {ok: true}); },
+  });
+  await page.locator('nav [data-tab="plugins"]').click();
+  await page.locator('#pluginFile').setInputFiles({
+    name: 'editor.js', mimeType: 'text/javascript', buffer: Buffer.from(executablePlugin.code),
+  });
+  await page.locator('#pluginList button').last().click();
+  const modifiedEvent = page.waitForEvent('download');
+  await page.locator('#pluginRun').click();
+  const modified = await modifiedEvent;
+  expect(modified.suggestedFilename()).toBe('modified.bin');
+  expect(fs.readFileSync(await modified.path())).toEqual(Buffer.from([0xab, 0xcd, 42, 0, 55]));
+  const backupEvent = page.waitForEvent('download');
+  await page.locator('#cmYes').click();
+  const backup = await backupEvent;
+  expect(backup.suggestedFilename()).toBe('data.bin.bak');
+  expect(fs.readFileSync(await backup.path())).toEqual(original);
+  await expect.poll(() => body).toEqual(Buffer.concat([original, Buffer.from([0xab, 0xcd, 42, 0, 55])]));
+  await expect.poll(() => unmounted).toBe(true);
+  await expect(page.locator('#pluginStatus')).toContainText('Plugin applied 1 file change');
+});
+
+test('JavaScript plugin cancellation prevents writes and still unmounts', async ({ page }) => {
+  let body, unmounted = false;
+  await openApp(page, {
+    '/api/saves': route => json(route, {saves: [pluginSave]}),
+    '/api/mount': route => json(route, {title_id: pluginSave.title_id, files: [{name: 'data.bin', size: 5}]}),
+    '/api/plugins/read': route => route.fulfill({contentType: 'application/octet-stream', body: Buffer.from([0xab, 0xcd, 12, 0, 55])}),
+    '/api/plugins/apply': route => {
+      body = route.request().postDataBuffer();
+      return json(route, {ok: true});
+    },
+    '/api/unmount': route => { unmounted = true; return json(route, {ok: true}); },
+  });
+  const plugin = {...executablePlugin, code: `export async function run(api) {
+    const [save] = await api.listSaves();
+    await api.mount(save);
+    await api.write('data.bin', new Uint8Array([1, 2, 3]));
+  }`};
+  await page.evaluate(value => localStorage.setItem('garlic_editors_v1', JSON.stringify([value])), plugin);
+  await page.locator('nav [data-tab="plugins"]').click();
+  await page.locator('#pluginList button').last().click();
+  await page.locator('#pluginRun').click();
+  await page.locator('#cmNo').click();
+  await expect.poll(() => unmounted).toBe(true);
+  expect(body).toBeUndefined();
+});
+
+
+test('JavaScript plugin API reads nested files and downloads a full backup without writes', async ({ page }) => {
+  let unmounted = false;
+  await openApp(page, {
+    '/api/saves': route => json(route, {saves: [pluginSave]}),
+    '/api/mount': route => json(route, {title_id: pluginSave.title_id, files: [{name: 'nested/data.bin', size: 3}]}),
+    '/api/files': route => json(route, {files: [{name: 'nested/data.bin', size: 3}]}),
+    '/api/plugins/read': (route, url) => {
+      expect(url.searchParams.get('name')).toBe('nested/data.bin');
+      return route.fulfill({contentType: 'application/octet-stream', body: Buffer.from([1, 2, 3])});
+    },
+    '/api/download': route => route.fulfill({contentType: 'application/zip', body: Buffer.from([80, 75, 3, 4])}),
+    '/api/unmount': route => { unmounted = true; return json(route, {ok: true}); },
+  });
+  const plugin = {...executablePlugin, code: `export async function run(api) {
+    const [save] = await api.listSaves();
+    await api.mount(save);
+    const files = await api.files();
+    if (files[0].name !== 'nested/data.bin') throw new Error('File listing failed');
+    const bytes = await api.read('nested/data.bin');
+    await api.download('copy.bin', bytes);
+    await api.backup();
+    await api.unmount();
+  }`};
+  await page.evaluate(value => localStorage.setItem('garlic_editors_v1', JSON.stringify([value])), plugin);
+  await page.locator('nav [data-tab="plugins"]').click();
+  await page.locator('#pluginList button').last().click();
+  const backupEvent = page.waitForEvent('download', download => download.suggestedFilename() === 'sdimg_Coins.zip');
+  await page.locator('#pluginRun').click();
+  await backupEvent;
+  await expect.poll(() => unmounted).toBe(true);
+});
+
+
+test('JavaScript plugins build and read custom forms through the UI API', async ({ page }) => {
+  await openApp(page);
+  const plugin = {...executablePlugin, code: `export async function run(api) {
+    await api.ui.render([
+      {type: 'label', text: 'Player settings'},
+      {type: 'text', id: 'name', label: 'Name', value: 'Lucia'},
+      {type: 'number', id: 'cash', label: 'Cash', value: 100, min: 0, max: 1000},
+      {type: 'slider', id: 'level', label: 'Level', value: 1, min: 1, max: 10},
+      {type: 'checkbox', id: 'backup', label: 'Create backup', checked: true},
+      {type: 'radio', id: 'character', label: 'Character', options: ['Lucia', 'Jason'], value: 'Lucia'},
+      {type: 'select', id: 'mode', label: 'Mode', options: ['normal', 'advanced'], value: 'normal'},
+    ]);
+    const values = await api.ui.submit('Apply settings');
+    if (values.name !== 'Jason' || values.cash !== 250 || values.level !== 7 ||
+        values.backup !== false || values.character !== 'Jason' || values.mode !== 'advanced')
+      throw new Error('UI values were not collected');
+    await api.ui.setValues({name: 'Lucia'});
+    const updated = await api.ui.values();
+    if (updated.name !== 'Lucia') throw new Error('UI update failed');
+  }`};
+  await page.evaluate(value => localStorage.setItem('garlic_editors_v1', JSON.stringify([value])), plugin);
+  await page.locator('nav [data-tab="plugins"]').click();
+  await page.locator('#pluginList button').last().click();
+  await page.locator('#pluginRun').click();
+  await expect(page.locator('#pluginFields')).toContainText('Player settings');
+  await page.locator('#pluginFields input[type="text"]').fill('Jason');
+  await page.locator('#pluginFields input[type="number"]').fill('250');
+  await page.locator('#pluginFields input[type="range"]').evaluate(input => {
+    input.value = '7';
+    input.dispatchEvent(new Event('input', {bubbles: true}));
+  });
+  await page.locator('#pluginFields input[type="checkbox"]').uncheck();
+  await page.locator('#pluginFields input[type="radio"][value="Jason"]').check();
+  await page.locator('#pluginFields select').selectOption('advanced');
+  await page.locator('#pluginSubmit').click();
+  await expect(page.locator('#pluginStatus')).toContainText('no changes applied');
 });
