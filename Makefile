@@ -76,6 +76,6 @@ ui-preview: src/ui.html $(BRAND_FILES) $(MARKDOWN_JS) src/i18n $(I18N_FILES)
 	sed -i '/^"__MARKDOWN_IT__";$$/r $(MARKDOWN_JS)' $(PREVIEW_DIR)/index.html
 	sed -i '/^"__MARKDOWN_IT__";$$/d' $(PREVIEW_DIR)/index.html
 	@echo "UI preview: http://127.0.0.1:$(PREVIEW_PORT)/"
-	cd $(PREVIEW_DIR) && python3 -m http.server $(PREVIEW_PORT) --bind 0.0.0.0
+	python3 tests/preview_server.py $(PREVIEW_PORT) $(PREVIEW_DIR)
 
 .PHONY: all clean ui-preview

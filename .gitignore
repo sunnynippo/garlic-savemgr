@@ -9,3 +9,7 @@ playwright-report/
 tests/chives_zip_test
 tests/second_layer_test
 build/
+AGENTS.md
+agents.md
+tests/__pycache__/
+compile_commands.json

@@ -1,0 +1,10 @@
+# clangd flags mirroring the Makefile so IDE diagnostics resolve the same
+# headers the build does (bearssl lives in the submodule, not the system path).
+# No -std here: some workspace files parse as Objective-C++ where gnu11 is
+# rejected; clangd's default dialect is fine for diagnostics.
+CompileFlags:
+  Add:
+    - -D_BSD_SOURCE
+    - -Isrc
+    - -Isrc/CMP
+    - -Ithird_party/bearssl/inc

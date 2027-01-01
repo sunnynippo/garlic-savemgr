@@ -579,8 +579,10 @@ test('automatic-backup format defaults to encrypted and survives save', async ({
   for (const [value, decrypted, both] of [['decrypted', true, false], ['both', false, true], ['encrypted', false, false]]) {
     saved = null;
     await format.selectOption(value);
+    const reloaded = page.waitForResponse(r => r.url().endsWith('/api/settings/cloud') && r.request().method() === 'GET');
     await page.getByRole('button', { name: 'Save Settings', exact: true }).click();
     await expect.poll(() => saved && [saved.auto_backup.decrypted, saved.auto_backup.both]).toEqual([decrypted, both]);
+    await reloaded;
     await expect(format).toHaveValue(value);
   }
 });
@@ -1149,4 +1151,83 @@ test('Save DB renders Markdown and keeps user HTML, unsafe links and remote medi
   expect(await page.evaluate(() => window.bad)).toBeUndefined();
   await expect(page.locator('.savedb-description').last().locator('br')).toHaveCount(1);
   expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test('SFTP settings save, test fingerprint display, and host-key reset', async ({ page }) => {
+  let saved = null;
+  let resetHeaders = null;
+  let cfg = {
+    enabled: true,
+    provider: 'ftp',
+    sftp: { host: 'nas.local', port: 2222, user: 'ps5', pass: '********', remote_path: '/saves' },
+    backup_targets: { sftp: { enabled: true }, ftp: { enabled: false }, local: { enabled: false }, usb: { enabled: false } },
+  };
+  await openApp(page, {
+    '/api/settings/cloud': async route => {
+      if (route.request().method() === 'POST') {
+        saved = route.request().postDataJSON();
+        cfg = saved;
+        return json(route, { ok: true });
+      }
+      return json(route, { config: cfg });
+    },
+    '/api/cloud/test_sftp': route => json(route, {
+      ok: true,
+      host: 'nas.local',
+      port: 2222,
+      fingerprint: 'SHA256:abc123def456',
+      trusted: false,
+      message: 'SFTP login and host-key check OK',
+    }),
+    '/api/cloud/sftp/reset_hostkey': route => {
+      resetHeaders = route.request().headers();
+      return json(route, { ok: true, message: 'SFTP host key reset' });
+    },
+    '/api/cloud/auto_status': route => json(route, { running: false }),
+    '/api/cloud/queue': route => json(route, { items: [] }),
+  });
+  await page.evaluate(() => switchTab('settings'));
+  await expect(page.locator('#setSftpHost')).toHaveValue('nas.local');
+  await expect(page.locator('#setSftpPort')).toHaveValue('2222');
+  await expect(page.locator('#setSftpPass')).toHaveValue('********');
+
+  await page.locator('#setSftpPath').fill('/backups/ps5');
+  await page.getByRole('button', { name: 'Save Settings' }).click();
+  await expect.poll(() => saved).not.toBeNull();
+  expect(saved.backup_targets.sftp.enabled).toBe(true);
+  expect(saved.sftp.host).toBe('nas.local');
+  expect(saved.sftp.port).toBe(2222);
+  expect(saved.sftp.pass).toBe('********');
+  expect(saved.sftp.remote_path).toBe('/backups/ps5');
+
+  await page.getByRole('button', { name: 'Test SFTP' }).click();
+  await expect(page.locator('#sftpFingerprint')).toContainText('SHA256:abc123def456');
+  await expect(page.locator('#sftpFingerprint')).toContainText('trusted on first use');
+
+  await page.getByRole('button', { name: 'Reset Host Key' }).click();
+  await expect.poll(() => resetHeaders).not.toBeNull();
+  expect(resetHeaders['x-garlic-local']).toBe('1');
+  await expect(page.locator('#sftpFingerprint')).toHaveText('');
+});
+
+test('SFTP progress labels and config errors are mapped', async ({ page }) => {
+  await openApp(page, {
+    '/api/cloud/test_sftp': route => json(route, {
+      ok: false,
+      stage: 'config',
+      error: 'SFTP host/user/pass are required',
+    }),
+  });
+  const res = await page.evaluate(() => ({
+    activity: cloudBackupActivity('SFTP backup done (1/2)'),
+    failed: cloudBackupActivity('SFTP backup failed (2/2)'),
+    err1: cloudConfigError('SFTP host/user/pass are required'),
+    err2: cloudConfigError('Invalid SFTP port'),
+    err3: cloudConfigError('SFTP backup target is not enabled'),
+  }));
+  expect(res.activity).toBe('SFTP backup done (1/2)');
+  expect(res.failed).toBe('SFTP backup failed (2/2)');
+  expect(res.err1).toBe('SFTP host/user/pass are required');
+  expect(res.err2).toBe('Invalid SFTP port');
+  expect(res.err3).toBe('SFTP backup target is not enabled');
 });
