@@ -338,3 +338,51 @@ Samba loopback checks:
 - **Pending:** real PS5 hardware validation against a real SMB/NAS share
   (connect/test, manual + auto title backup upload, multi-target backup alongside
   SFTP/Drive).
+
+---
+
+## 2027-01-02 (later) — Real PS5 Test Found SMB Write `STATUS_PENDING` Bug
+
+### Hardware finding
+- On a real PS5, `Test SMB` and several backups succeeded, but 3 of 6 bulk
+  backups (PPSA04027 285 MB, PPSA26344 57 MB, PPSA28038 85 MB) failed with:
+  `Bulk item failed: smb: SMB write failed (error 0x00000103)`.
+- `0x00000103` is `STATUS_PENDING`, not a terminal error. The NAS was accepting
+  a write asynchronously and returning an interim `STATUS_PENDING` response
+  (with `SMB2_FLAGS_ASYNC_COMMAND`) before the final write response for the
+  same `MessageId`.
+- `smb_request()` treated the interim response as a failed write. Worse, the
+  next SMB request then read the pending write's final response, desynchronising
+  the response stream. The partial ZIP files left on the share explain why
+  files were still visible but could be incomplete/corrupt.
+
+### Fix (`src/CMP/smb.c`)
+- `smb_request()` now loops after an interim `STATUS_PENDING` response, waiting
+  for the final response with the same `MessageId` and command, and rejects
+  unexpected response `MessageId`s to surface desync early. Added `"pending"`
+  to `smb_status_name()`.
+- No UI/config changes needed; failed/partial files from earlier runs will be
+  overwritten (truncated) on the next backup attempt.
+
+### Regression test (`tests/smb_pending_test.c`)
+- Includes `src/CMP/smb.c` directly and drives the static `smb_request()`
+  against a mock socketpair server that sends **two** async `STATUS_PENDING`
+  responses (with the async flag) before the final `STATUS_SUCCESS` write
+  response. Verifies the final body/count, status, command, `MessageId`, and
+  credit-charge increment.
+- Result: **passed** plain and under ASan/UBSan.
+
+### Re-run after fix (host)
+| Test | Status |
+|------|--------|
+| `tests/smb_pending_test.c` (`-Wall -Wextra -Werror`, plain + ASan/UBSan) | passed |
+| `tests/smb_test.c` (`-Wall -Wextra -Werror`) | passed |
+| `tests/smb_integration.py` (Samba Docker loopback, ASan/UBSan, 6 checks) | passed |
+
+### PS5 ELF Rebuild
+- `make PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk` → `garlic-savemgr.elf` (v2.0.20,
+  **exit=0**, 2.7 MB, SHA-256
+  `e96f757ab5009bf752ce6c8262c2a9e4cba1fd45c7392068ecc420f2c8e23cfe`).
+- Only the pre-existing `g_lnc_saw_title` warning.
+- Pending: re-test the three previously failed titles on the PS5/NAS and verify
+  the resulting ZIPs are complete/restorable.

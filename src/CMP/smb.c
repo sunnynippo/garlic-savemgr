@@ -543,6 +543,7 @@ static const char *smb_status_name(uint32_t status) {
     case NT_STATUS_NOT_SUPPORTED: return "not-supported";
     case NT_STATUS_NO_MORE_FILES: return "no-more-files";
     case NT_STATUS_BUFFER_OVERFLOW: return "buffer-overflow";
+    case NT_STATUS_PENDING: return "pending";
     default: return "error";
   }
 }
@@ -635,49 +636,67 @@ static int smb_request(smb_session_t *s, uint16_t command, const void *body,
   }
   free(pdu);
 
-  uint8_t prefix[4];
-  if (read_exact(s->fd, prefix, 4) < 0) {
-    set_err(err, err_sz, "Failed to read SMB2 response");
-    return -1;
+  /* Servers may accept a request asynchronously and send an interim
+   * STATUS_PENDING response (with SMB2_FLAGS_ASYNC_COMMAND) before the final
+   * response for the same MessageId. Keep reading until a non-pending reply
+   * arrives; treating STATUS_PENDING as a failure desynchronises the stream
+   * and truncates uploads on NAS devices that flush asynchronously. */
+  for (;;) {
+    uint8_t prefix[4];
+    if (read_exact(s->fd, prefix, 4) < 0) {
+      set_err(err, err_sz, "Failed to read SMB2 response");
+      return -1;
+    }
+    size_t plen = ((size_t)prefix[1] << 16) | ((size_t)prefix[2] << 8) |
+                  (size_t)prefix[3];
+    if (prefix[0] != 0x00 || plen < SMB2_HEADER_SIZE) {
+      set_err(err, err_sz, "Malformed SMB2 response framing");
+      return -1;
+    }
+    uint8_t *raw = malloc(plen);
+    if (!raw) {
+      set_err(err, err_sz, "Out of memory");
+      return -1;
+    }
+    if (read_exact(s->fd, raw, plen) < 0) {
+      free(raw);
+      set_err(err, err_sz, "Failed to read SMB2 response");
+      return -1;
+    }
+    smb_hdr_t rh = {0};
+    if (!smb_parse_header(raw, plen, &rh)) {
+      free(raw);
+      set_err(err, err_sz, "Invalid SMB2 response header");
+      return -1;
+    }
+    if (rh.command != command) {
+      free(raw);
+      set_err(err, err_sz, "Unexpected SMB2 response command %u (expected %u)",
+              rh.command, command);
+      return -1;
+    }
+    if (rh.message_id != h.message_id) {
+      free(raw);
+      set_err(err, err_sz, "Unexpected SMB2 response message id %llu (expected %llu)",
+              (unsigned long long)rh.message_id,
+              (unsigned long long)h.message_id);
+      return -1;
+    }
+    if (rh.status == NT_STATUS_PENDING) {
+      free(raw);
+      continue;
+    }
+    if (resp) {
+      resp->raw = raw;
+      resp->raw_len = plen;
+      resp->hdr = rh;
+      resp->body = raw + SMB2_HEADER_SIZE;
+      resp->body_len = plen - SMB2_HEADER_SIZE;
+    } else {
+      free(raw);
+    }
+    return 0;
   }
-  size_t plen = ((size_t)prefix[1] << 16) | ((size_t)prefix[2] << 8) |
-                (size_t)prefix[3];
-  if (prefix[0] != 0x00 || plen < SMB2_HEADER_SIZE) {
-    set_err(err, err_sz, "Malformed SMB2 response framing");
-    return -1;
-  }
-  uint8_t *raw = malloc(plen);
-  if (!raw) {
-    set_err(err, err_sz, "Out of memory");
-    return -1;
-  }
-  if (read_exact(s->fd, raw, plen) < 0) {
-    free(raw);
-    set_err(err, err_sz, "Failed to read SMB2 response");
-    return -1;
-  }
-  smb_hdr_t rh = {0};
-  if (!smb_parse_header(raw, plen, &rh)) {
-    free(raw);
-    set_err(err, err_sz, "Invalid SMB2 response header");
-    return -1;
-  }
-  if (rh.command != command) {
-    free(raw);
-    set_err(err, err_sz, "Unexpected SMB2 response command %u (expected %u)",
-            rh.command, command);
-    return -1;
-  }
-  if (resp) {
-    resp->raw = raw;
-    resp->raw_len = plen;
-    resp->hdr = rh;
-    resp->body = raw + SMB2_HEADER_SIZE;
-    resp->body_len = plen - SMB2_HEADER_SIZE;
-  } else {
-    free(raw);
-  }
-  return 0;
 }
 
 /* ---- DER / SPNEGO helpers ----------------------------------------------- */
