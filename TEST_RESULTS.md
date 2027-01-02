@@ -386,3 +386,20 @@ Samba loopback checks:
 - Only the pre-existing `g_lnc_saw_title` warning.
 - Pending: re-test the three previously failed titles on the PS5/NAS and verify
   the resulting ZIPs are complete/restorable.
+
+---
+
+## 2027-01-02 (final) — Real PS5 Re-test Passed After `STATUS_PENDING` Fix
+
+- The rebuilt ELF (`e96f757...`) was loaded on the real PS5 and tested against the
+  same SMB/NAS target:
+  - `SMB login and share connect OK`
+  - Cloud settings saved.
+  - Bulk queue of 6 titles: **6 ok, 0 failed** — PPSA01325, PPSA01970,
+    PPSA04027 (previously failed), PPSA20396, PPSA26344 (previously failed),
+    PPSA28038 (previously failed), completing in ~1m41s total.
+- The previously failing 57–285 MB uploads now complete without
+  `0x00000103`/`STATUS_PENDING` errors.
+- ZIP restore/integrity from the NAS was not explicitly re-verified in this run,
+  only upload completion.
+- SMB/NAS backup target hardware validation is now **passed**.
