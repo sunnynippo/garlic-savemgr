@@ -2631,6 +2631,7 @@ async function renderSettings() {
     const cfg = d.config || {};
     const ftp = cfg.ftp || {};
     const sftp = cfg.sftp || {};
+    const smb = cfg.smb || {};
     const gd = cfg.google_drive || {};
     const auto = cfg.auto_backup || {};
     const targets = cfg.backup_targets || {};
@@ -2638,6 +2639,7 @@ async function renderSettings() {
     const usbTarget = targets.usb || {};
     const ftpTarget = targets.ftp || {};
     const sftpTarget = targets.sftp || {};
+    const smbTarget = targets.smb || {};
     const driveTarget = targets.google_drive || {};
     let driveAuth = gd.auth_mode || localStorage.getItem('gdrive_auth_mode') || 'oauth_refresh';
     if (driveAuth === 'oauth_token') driveAuth = 'oauth_refresh';
@@ -2681,15 +2683,24 @@ async function renderSettings() {
       + btnRow('<button class="btn" onclick="testCloudSettingsSftp()">' + t('settings.test_sftp', 'Test SFTP') + '</button>'
         + '<button class="btn" onclick="resetSftpHostKey()">' + t('settings.reset_sftp_hostkey', 'Reset Host Key') + '</button>');
 
-    /* Merged FTP/SFTP card: one enable checkbox plus a protocol select; only one
-       protocol can be enabled at a time. Legacy ftp-provider configs map to FTP. */
+    const smbBody = settingsInput('setSmbHost', t('settings.host', 'Host'), smb.host || '')
+      + settingsInput('setSmbShare', t('settings.share', 'Share'), smb.share || '')
+      + settingsInput('setSmbUser', t('settings.user', 'User'), smb.user || '')
+      + settingsInput('setSmbPass', t('settings.password', 'Password'), smb.pass || '', 'password')
+      + settingsInput('setSmbPath', t('settings.remote_path', 'Remote Path'), smb.remote_path || '/')
+      + help(t('settings.smb_guest_help', 'Leave user and password blank for guest access.'))
+      + btnRow('<button class="btn" onclick="testCloudSettingsSmb()">' + t('settings.test_smb', 'Test SMB') + '</button>');
+
+    /* Merged FTP/SFTP/SMB card: one enable checkbox plus a protocol select; only
+       one protocol can be enabled at a time. Legacy ftp-provider configs map to FTP. */
     const ftpSftpLegacyOn = ftpTarget.enabled || (!targets.ftp && cfg.provider === 'ftp');
-    const ftpSftpOn = ftpSftpLegacyOn || sftpTarget.enabled;
-    const ftpSftpProto = ftpSftpLegacyOn ? 'ftp' : 'sftp';
+    const ftpSftpOn = ftpSftpLegacyOn || sftpTarget.enabled || smbTarget.enabled;
+    const ftpSftpProto = ftpSftpLegacyOn ? 'ftp' : (sftpTarget.enabled ? 'sftp' : (smbTarget.enabled ? 'smb' : 'sftp'));
     const ftpSftpBody = lbl(t('settings.protocol', 'Protocol'))
-      + sel('setFtpSftpProto', [['ftp', 'FTP'], ['sftp', 'SFTP']], ftpSftpProto)
+      + sel('setFtpSftpProto', [['ftp', 'FTP'], ['sftp', 'SFTP'], ['smb', 'SMB']], ftpSftpProto)
       + '<div id="ftpProtoBody">' + ftpBody + '</div>'
-      + '<div id="sftpProtoBody">' + sftpBody + '</div>';
+      + '<div id="sftpProtoBody">' + sftpBody + '</div>'
+      + '<div id="smbProtoBody">' + smbBody + '</div>';
 
     const driveBody = lbl(t('settings.mode', 'Mode'))
       + sel('setDriveMode', [['browser', t('settings.browser_assisted', 'Browser Assisted')], ['direct', t('settings.direct_ps5', 'Direct from PS5 (HTTPS)')]], gd.mode || 'browser')
@@ -2725,7 +2736,7 @@ async function renderSettings() {
       + settingsInput('setWatch', t('settings.watch_titles', 'Watch Titles (comma separated, blank = all)'), (cfg.watch_titles || []).join(', '))
       + '</div>'
       + '<div style="font-size:10px;color:var(--dm);font-weight:700;text-transform:uppercase;letter-spacing:1px;margin:18px 0 4px">' + t('settings.destinations', 'Backup Destinations') + '</div>'
-      + '<div style="font-size:11px;color:var(--dm);margin-bottom:10px">' + t('settings.destinations_help', 'Manual and auto title backups write one encrypted/restorable ZIP to every enabled destination, so your network backup (FTP or SFTP) and Google Drive can be used together. In Browser Assisted mode Drive uploads go through the browser queue; in Direct mode the PS5 uploads them itself.') + '</div>'
+      + '<div style="font-size:11px;color:var(--dm);margin-bottom:10px">' + t('settings.destinations_help', 'Manual and auto title backups write one encrypted/restorable ZIP to every enabled destination, so your network backup (FTP, SFTP or SMB) and Google Drive can be used together. In Browser Assisted mode Drive uploads go through the browser queue; in Direct mode the PS5 uploads them itself.') + '</div>'
       + dest('garlicsaves', 'setTargetGarlicSaves', !!targets.garlicsaves?.enabled, 'GarlicSaves',
           help(esc(t('garlic.help', 'Direct HTTPS backups for {profile}. Link each PS5 user separately. Use only on a trusted network.', {profile: profileLabel(curUid)})))
           + help(t('garlic.format_help', 'Enable Cloud Backup and save your settings. Automatic backups use the format selected below.'))
@@ -2733,7 +2744,7 @@ async function renderSettings() {
           + btnRow('<button class="btn" id="garlicConnect" onclick="garlicConnection(\'connect\')">' + t('garlic.connect', 'Connect GarlicSaves') + '</button>'
             + '<button class="btn" id="garlicDisconnect" onclick="garlicConnection(\'disconnect\')">' + t('garlic.disconnect', 'Disconnect') + '</button>'
             + '<button class="btn" onclick="switchTab(\'import\');garlicBrowse()">' + t('garlic.browse', 'Browse backups') + '</button>'))
-      + dest('ftpsftp', 'setTargetFtpSftp', ftpSftpOn, 'FTP / SFTP', ftpSftpBody)
+      + dest('ftpsftp', 'setTargetFtpSftp', ftpSftpOn, 'FTP / SFTP / SMB', ftpSftpBody)
       + dest('drive', 'setTargetDrive', driveTarget.enabled || (!targets.google_drive && cfg.provider === 'google_drive'), t('settings.drive_target', 'Google Drive'), driveBody)
       + dest('usb', 'setTargetUsb', usbTarget.enabled, t('settings.usb_folder', 'USB folder'),
           settingsInput('setTargetUsbPath', t('settings.usb_folder', 'USB Folder'), usbTarget.path || '/mnt/usb0/garlic-backups'))
@@ -2741,7 +2752,7 @@ async function renderSettings() {
           settingsInput('setTargetLocalPath', t('settings.local_folder', 'Local Folder'), localTarget.path || '/data/garlic/backups'))
       + '<div id="keepLastSettings" style="margin:0 4px 12px">'
       + settingsInput('setTargetKeepLast', t('settings.keep_last', 'Keep last N backups per title (0 = keep all)'), String(targets.keep_last || 0), 'number', 'min="0" max="1000" step="1"')
-      + help(t('settings.keep_last_help', 'Applies to Local and USB folders. After a successful backup, older ZIPs of the same title/save are deleted. FTP, SFTP and Google Drive are not affected.'))
+      + help(t('settings.keep_last_help', 'Applies to Local and USB folders. After a successful backup, older ZIPs of the same title/save are deleted. FTP, SFTP, SMB and Google Drive are not affected.'))
       + '</div>'
       + '<div style="' + card + ';margin-top:18px">'
       + h(t('settings.auto_backup', 'Auto Backup'))
@@ -2778,10 +2789,11 @@ function updateSettingsVisibility() {
     show(k + 'Settings', on(id));
     if ($(k + 'Chevron')) $(k + 'Chevron').textContent = on(id) ? '▼' : '▶';
   });
-  /* Merged FTP/SFTP card: only the selected protocol's fields are visible. */
+  /* Merged FTP/SFTP/SMB card: only the selected protocol's fields are visible. */
   const ftpSftpProto = $('setFtpSftpProto') ? $('setFtpSftpProto').value : 'ftp';
   show('ftpProtoBody', on('setTargetFtpSftp') && ftpSftpProto === 'ftp');
   show('sftpProtoBody', on('setTargetFtpSftp') && ftpSftpProto === 'sftp');
+  show('smbProtoBody', on('setTargetFtpSftp') && ftpSftpProto === 'smb');
   if (on('setTargetGarlicSaves') && !$('garlicStatus').textContent) garlicConnection('list');
   const direct = m === 'direct';
   /* Direct mode only uses the OAuth refresh flow; browser-only options are hidden. */
@@ -2844,6 +2856,13 @@ async function saveCloudSettings() {
       pass: $('setSftpPass').value,
       remote_path: $('setSftpPath').value.trim() || '/'
     },
+    smb: {
+      host: $('setSmbHost').value.trim(),
+      user: $('setSmbUser').value.trim(),
+      pass: $('setSmbPass').value,
+      share: $('setSmbShare').value.trim(),
+      remote_path: $('setSmbPath').value.trim() || '/'
+    },
     backup_targets: {
       local: {
         enabled: $('setTargetLocal').checked,
@@ -2855,6 +2874,7 @@ async function saveCloudSettings() {
       },
       ftp: { enabled: $('setTargetFtpSftp').checked && $('setFtpSftpProto').value === 'ftp' },
       sftp: { enabled: $('setTargetFtpSftp').checked && $('setFtpSftpProto').value === 'sftp' },
+      smb: { enabled: $('setTargetFtpSftp').checked && $('setFtpSftpProto').value === 'smb' },
       garlicsaves: { enabled: $('setTargetGarlicSaves').checked },
       google_drive: { enabled: $('setTargetDrive').checked },
       keep_last: Math.min(1000, Math.max(0, parseInt($('setTargetKeepLast').value || '0', 10) || 0))
@@ -2951,6 +2971,30 @@ async function testCloudSettingsSftp() {
         connect: t('cloud.sftp_stage_connect', 'connect')
       };
       log(t('cloud.sftp_failed', 'SFTP test failed ({stage}): {error}', {
+        stage: stages[td.stage] || td.stage || t('common.unknown', 'unknown'),
+        error: cloudConfigError(td.error) || t('common.unknown_error', 'unknown error')
+      }), 'err');
+    }
+  } catch (e) {
+    log(t('cloud.status_failed', 'Cloud status failed: {error}', {error: e.message}), 'err');
+  }
+}
+
+async function testCloudSettingsSmb() {
+  try {
+    const tr = await fetch('/api/cloud/test_smb');
+    const td = await tr.json();
+    if (td.ok) {
+      const message = td.message === 'SMB login and share connect OK'
+        ? t('cloud.smb_login_ok', td.message) : td.message;
+      log(message || t('cloud.smb_ok', 'SMB test OK'), 'ok');
+    } else {
+      const stages = {
+        net: t('cloud.ftp_stage_net', 'net'),
+        config: t('cloud.ftp_stage_config', 'config'),
+        connect: t('cloud.smb_stage_connect', 'connect')
+      };
+      log(t('cloud.smb_failed', 'SMB test failed ({stage}): {error}', {
         stage: stages[td.stage] || td.stage || t('common.unknown', 'unknown'),
         error: cloudConfigError(td.error) || t('common.unknown_error', 'unknown error')
       }), 'err');
@@ -6378,6 +6422,8 @@ function cloudConfigError(message) {
     case 'SFTP host/user/pass are required': return t('cloud.sftp_fields_required', message);
     case 'Invalid SFTP port': return t('cloud.sftp_port_invalid', message);
     case 'SFTP backup target is not enabled': return t('cloud.sftp_target_disabled', message);
+    case 'SMB host and share are required': return t('cloud.smb_fields_required', message);
+    case 'SMB backup target is not enabled': return t('cloud.smb_target_disabled', message);
     case 'Cloud backup is disabled': return t('cloud.disabled', message);
     case 'FTP backup target is not enabled': return t('cloud.ftp_target_disabled', message);
     default: return garlicError(message);
@@ -6393,13 +6439,14 @@ function cloudBackupActivity(message) {
   if (upload) return upload[1]
     ? t('cloud.uploading_game', 'Uploading title {title}', {title: upload[2]})
     : t('status.uploading_file', 'Uploading {name}', {name: upload[2]});
-  const step = message.match(/^(Local backup|USB backup|FTP backup|SFTP backup|Drive queue|GarlicSaves backup) (done|failed) \((\d+)\/(\d+)\)$/);
+  const step = message.match(/^(Local backup|USB backup|FTP backup|SFTP backup|SMB backup|Drive queue|GarlicSaves backup) (done|failed) \((\d+)\/(\d+)\)$/);
   if (!step) return message;
   const targets = {
     'Local backup': t('cloud.target_local', 'Local backup'),
     'USB backup': t('cloud.target_usb', 'USB backup'),
     'FTP backup': t('cloud.target_ftp', 'FTP backup'),
     'SFTP backup': t('cloud.target_sftp', 'SFTP backup'),
+    'SMB backup': t('cloud.target_smb', 'SMB backup'),
     'Drive queue': t('cloud.target_drive', 'Drive queue'),
     'GarlicSaves backup': t('cloud.target_garlic', 'GarlicSaves backup')
   };

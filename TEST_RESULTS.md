@@ -249,3 +249,91 @@ SFTP tests were linked against a separately built host BearSSL
   and Playwright tests pass.
 - Real PS5 hardware validation **passed** — the SFTP backup target is complete
   and verified on console hardware.
+
+---
+
+## 2027-01-02 — Phase 2 SMB/NAS Backup Target (feat/smb-nas-target)
+
+SMB2/3 client rewritten protocol-correct, integrated into `main.c`/UI/i18n, and
+verified on the host (Samba Docker loopback + mocked UI). PS5 ELF cross-compiles;
+real PS5/NAS hardware validation is pending.
+
+### SMB Protocol / Codec Tests (All Passed)
+| Test | Status |
+|------|--------|
+| `tests/smb_test.c` (`-Wall -Wextra -Werror`, existing codec vectors + UTF-8/UTF-16 CJK/surrogate/error + path-normalization tests) | passed |
+| `tests/smb_integration.py` (Samba `dperson/samba` Docker on a random `127.0.0.1` port via `-DSMB_PORT`, ASan/UBSan) | passed (6/6 checks) |
+
+Samba loopback checks:
+- `user_share`: NTLMv2 auth, `mkdirs` (idempotent), 0 B / 100 B / 5 MiB puts,
+  overwrite/truncate, Unicode filename, 1.5 MiB `put_fd`, directory/root JSON
+  listings, traversal/missing-list/tiny-buffer errors, byte-identical host read-back.
+- `guest_share`: anonymous session with empty user/pass.
+- `guest_fallback`: wrong password retried once as guest on a fresh connection.
+- `bad_share`: clear `bad-network-name` rejection.
+- `missing_host`: clear config error.
+- `closed_port`: clear connect error.
+
+### C Unit Tests (All Passed)
+| Test | Status |
+|------|--------|
+| `tests/backup_retention_test.c` | passed |
+| `tests/file_copy_test.c` | passed |
+| `tests/json_escape_test.c` | passed |
+| `tests/json_file_list_test.c` | passed |
+| `tests/url_query_test.c` | passed |
+| `tests/chives_zip_test.c` (+ `src/CMP/metadata_layout.c`) | passed |
+| `tests/second_layer_test.c` | passed |
+| `tests/garlicsaves_test.c` (`-DGS_FOLDER=/tmp/gs_test`) | passed |
+| `tests/sftp_test.c` (`-Wall -Wextra`, host-built BearSSL) | passed |
+| `tests/sftp_rekey_test.c` (`-Wall -Wextra`) | passed |
+| `tests/smb_test.c` (`-Wall -Wextra -Werror`, host-built BearSSL) | passed |
+
+### Python Tests (All Passed)
+| Test | Status |
+|------|--------|
+| `tests/mounted_zip.py` | passed |
+| `tests/stale_mount.py` | passed |
+| `tests/decrypted_export.py` | passed |
+| `tests/sftp_integration.py` (OpenSSH sshd loopback, all 6 checks incl. `forced_rekey`) | passed |
+| `tests/smb_integration.py` (Samba Docker loopback, ASan/UBSan) | passed |
+
+### i18n Syntax Check
+- `node --check src/i18n/*.js`: all 15 locale files valid; each gained 10 SMB
+  keys (`cloud.smb_failed`, `cloud.smb_fields_required`, `cloud.smb_login_ok`,
+  `cloud.smb_ok`, `cloud.smb_stage_connect`, `cloud.smb_target_disabled`,
+  `cloud.target_smb`, `settings.share`, `settings.smb_guest_help`,
+  `settings.test_smb`) and updated destination/keep-last help copy.
+
+### UI Tests (Playwright)
+- **56/56 passed (19.9s)** — includes new SMB settings save (guest credentials,
+  empty user/pass), Test SMB success, merged FTP/SFTP/SMB protocol switch and
+  visibility, SMB test-failure/progress-label/config-error mappings.
+
+### PS5 Payload ELF Build
+- `make clean && make PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk` → `garlic-savemgr.elf`
+  (v2.0.20, prospero-clang, **exit=0**, 2.8 MB).
+- `make clean` run first so BearSSL was rebuilt with `prospero-clang` (the
+  on-disk `build/libbearssl.a` was a host x86-64 archive).
+- Only pre-existing warning: `variable 'g_lnc_saw_title' set but not used`
+  (`src/main.c:4141`). No new warnings; `src/CMP/smb.c` compiles clean.
+- Note: `build/libbearssl.a` is now a **PS5** archive after this cross-build;
+  host tests linking BearSSL need it rebuilt for the host first (or link a
+  separately built host archive).
+
+### SMB Limitations (documented in `src/CMP/smb.h` and `AGENTS.md`)
+- Dialect negotiation offers `{0x0300, 0x0210, 0x0202}`; SMB 3.1.1 is not
+  advertised because preauth integrity contexts are unsupported.
+- Servers that require SMB2 signing are rejected with a clear error; unsigned
+  sessions on trusted LANs are the supported mode (same trust model as FTP/SFTP).
+- Password NTLMv2 only (public-key/Kerberos not supported); guest/anonymous
+  fallback is supported.
+- Writes use credit-charged `SMB2_WRITE` command 9 with a 1 MiB maximum chunk.
+
+### Summary
+- All host C, Python, Samba-Docker SMB interop, OpenSSH sshd SFTP interop,
+  i18n, and Playwright tests pass.
+- PS5 ELF cross-compiled successfully.
+- **Pending:** real PS5 hardware validation against a real SMB/NAS share
+  (connect/test, manual + auto title backup upload, multi-target backup alongside
+  SFTP/Drive).

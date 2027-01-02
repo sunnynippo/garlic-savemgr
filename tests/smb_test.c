@@ -172,6 +172,59 @@ static void test_pick_dialect(void) {
     assert(smb_pick_dialect(NULL, 0, &out) == 0);
 }
 
+static void test_utf16(void) {
+    uint8_t u16[128];
+    char u8[128];
+    /* ASCII, accented, CJK and a surrogate-pair emoji. */
+    const char *s = "abc \xC3\xA9 \xE6\x97\xA5\xE6\x9C\xAC \xF0\x9F\x98\x80";
+    int n = smb_utf8_to_utf16le(s, u16, sizeof(u16));
+    assert(n == 2 * 11); /* "abc " + é + " " + 日本 + " " + emoji */
+    uint16_t units[16];
+    memcpy(units, u16, (size_t)n);
+    assert(units[0] == 'a' && units[1] == 'b' && units[2] == 'c' && units[3] == ' ');
+    assert(units[4] == 0x00E9); /* é */
+    assert(units[5] == ' ' && units[6] == 0x65E5 && units[7] == 0x672C); /* 日本 */
+    assert(units[8] == ' ');
+    assert(units[9] == 0xD83D && units[10] == 0xDE00); /* U+1F600 surrogate pair */
+    int r = smb_utf16le_to_utf8(u16, (size_t)n, u8, sizeof(u8));
+    assert(r == (int)strlen(s));
+    assert(strcmp(u8, s) == 0);
+    /* Empty input. */
+    assert(smb_utf8_to_utf16le("", u16, sizeof(u16)) == 0);
+    assert(smb_utf16le_to_utf8(u16, 0, u8, sizeof(u8)) == 0 && u8[0] == 0);
+    /* Capacity failures. */
+    assert(smb_utf8_to_utf16le("ab", u16, 3) == -1);
+    assert(smb_utf8_to_utf16le("a", u16, 1) == -1);
+    assert(smb_utf16le_to_utf8((const uint8_t *)"a\0", 2, u8, 1) == -1);
+    /* Lone/invalid code units become U+FFFD; odd trailing byte ignored. */
+    const uint8_t bad[] = {0x00, 0xD8, 0x20, 0x00, 0x41};
+    assert(smb_utf16le_to_utf8(bad, sizeof(bad), u8, sizeof(u8)) > 0);
+    assert(strcmp(u8, "\xEF\xBF\xBD ") == 0);
+    /* Invalid UTF-8 bytes decode to U+FFFD rather than overrunning. */
+    assert(smb_utf8_to_utf16le("\xFF", u16, sizeof(u16)) == 2);
+    uint16_t repl;
+    memcpy(&repl, u16, 2);
+    assert(repl == 0xFFFD);
+}
+
+static void test_normalize_path(void) {
+    char out[64], err[128] = {0};
+    assert(smb_normalize_path("/saves//PPSA1\\u1/", out, sizeof(out), err, sizeof(err)) == 0);
+    assert(strcmp(out, "saves\\PPSA1\\u1") == 0);
+    assert(smb_normalize_path("./a/./b", out, sizeof(out), err, sizeof(err)) == 0);
+    assert(strcmp(out, "a\\b") == 0);
+    assert(smb_normalize_path("/", out, sizeof(out), err, sizeof(err)) == 0);
+    assert(out[0] == 0);
+    assert(smb_normalize_path("", out, sizeof(out), err, sizeof(err)) == 0);
+    assert(out[0] == 0);
+    /* Traversal is rejected. */
+    assert(smb_normalize_path("a/../b", out, sizeof(out), err, sizeof(err)) == -1);
+    assert(strstr(err, "..") != NULL);
+    assert(smb_normalize_path("..", out, sizeof(out), err, sizeof(err)) == -1);
+    /* Buffer too small. */
+    assert(smb_normalize_path("abcdef", out, 4, err, sizeof(err)) == -1);
+}
+
 int main(void) {
     test_md4();
     test_ntlm_hash();
@@ -180,6 +233,8 @@ int main(void) {
     test_header();
     test_framing();
     test_pick_dialect();
+    test_utf16();
+    test_normalize_path();
     printf("smb_test: all tests passed\n");
     return 0;
 }

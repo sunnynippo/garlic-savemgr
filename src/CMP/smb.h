@@ -5,13 +5,17 @@
  *    across threads). Blocking socket I/O via gdrive_host_tcp_connect
  *    (provided by main.c), with 60s SO_RCVTIMEO/SO_SNDTIMEO in smb_open.
  *    Transfers run outside the save mutex g_mtx.
- *  - Negotiation: highest of {0x0202, 0x0210, 0x0300, 0x0311} the server
- *    offers. Auth: NTLMSSP with NTLMv2; on STATUS_LOGON_FAILURE retries
- *    once as guest (empty password, anonymous session). SMB 3.x signing
- *    (AES-128-CCM or CMAC-HMAC-SHA-256) is negotiated but NOT enforced —
- *    trusted on the LAN like the rest of this tool.
- *  - Paths are relative to the share root. All functions return 0 on
- *    success and -1 on failure, filling err.
+ *  - Negotiation: highest of {0x0202, 0x0210, 0x0300} the server offers.
+ *    3.1.1 is deliberately not advertised (needs preauth integrity
+ *    contexts). Servers that require SMB2 signing are rejected with a
+ *    clear error; unsigned sessions on trusted LANs are the supported
+ *    mode (same trust model as SFTP/FTP).
+ *  - Auth: NTLMSSP with NTLMv2 (SPNEGO-wrapped) using password auth;
+ *    DOMAIN\user is split into domain/user. Empty user+pass tries an
+ *    anonymous session; failed password auth retries once as guest on a
+ *    fresh connection.
+ *  - Paths are relative to the share root (UTF-8, '/' or '\' separated).
+ *    All functions return 0 on success and -1 on failure, filling err.
  */
 #ifndef GARLIC_SMB_H
 #define GARLIC_SMB_H
@@ -37,8 +41,8 @@ void smb_close(smb_session_t *s);
 /* Create each missing segment of path (relative to the share root). */
 int smb_mkdirs(smb_session_t *s, const char *path, char *err, size_t err_sz);
 
-/* Write in-memory data to a file on the share (truncating), in <=4 MiB
- * WRITEs. */
+/* Write in-memory data to a file on the share (truncating), in writes
+ * bounded by the negotiated MaxWriteSize (capped at 1 MiB). */
 int smb_put(smb_session_t *s, const char *path, const char *data, size_t size,
             char *err, size_t err_sz);
 

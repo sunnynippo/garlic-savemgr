@@ -1642,6 +1642,142 @@ test('merged FTP/SFTP card switches protocol and saves one enabled target', asyn
   expect(saved.backup_targets.sftp.enabled).toBe(false);
 });
 
+test('SMB settings save, guest credentials, and test connect', async ({ page }) => {
+  let saved = null;
+  let tested = 0;
+  let cfg = {
+    enabled: true,
+    provider: 'ftp',
+    smb: { host: 'nas.local', share: 'backups', user: '', pass: '', remote_path: '/saves' },
+    backup_targets: { smb: { enabled: true }, ftp: { enabled: false }, sftp: { enabled: false }, local: { enabled: false }, usb: { enabled: false } },
+  };
+  await openApp(page, {
+    '/api/settings/cloud': async route => {
+      if (route.request().method() === 'POST') {
+        saved = route.request().postDataJSON();
+        cfg = saved;
+        return json(route, { ok: true });
+      }
+      return json(route, { config: cfg });
+    },
+    '/api/cloud/test_smb': route => {
+      tested++;
+      return json(route, {
+        ok: true,
+        host: 'nas.local',
+        share: 'backups',
+        message: 'SMB login and share connect OK',
+      });
+    },
+    '/api/cloud/auto_status': route => json(route, { running: false }),
+    '/api/cloud/queue': route => json(route, { items: [] }),
+  });
+  await page.evaluate(() => switchTab('settings'));
+  await expect(page.locator('#setFtpSftpProto')).toHaveValue('smb');
+  await expect(page.locator('#smbProtoBody')).toBeVisible();
+  await expect(page.locator('#ftpProtoBody')).toBeHidden();
+  await expect(page.locator('#sftpProtoBody')).toBeHidden();
+  await expect(page.locator('#setSmbHost')).toHaveValue('nas.local');
+  await expect(page.locator('#setSmbShare')).toHaveValue('backups');
+  await expect(page.locator('#setSmbUser')).toHaveValue('');
+  await expect(page.locator('#setSmbPass')).toHaveValue('');
+  await expect(page.locator('#setSmbPath')).toHaveValue('/saves');
+
+  await page.locator('#setSmbPath').fill('/backups/ps5');
+  await page.getByRole('button', { name: 'Save Settings' }).click();
+  await expect.poll(() => saved).not.toBeNull();
+  expect(saved.backup_targets.smb.enabled).toBe(true);
+  expect(saved.backup_targets.ftp.enabled).toBe(false);
+  expect(saved.backup_targets.sftp.enabled).toBe(false);
+  expect(saved.smb).toEqual({
+    host: 'nas.local',
+    share: 'backups',
+    user: '',
+    pass: '',
+    remote_path: '/backups/ps5',
+  });
+
+  await page.getByRole('button', { name: 'Test SMB' }).click();
+  await expect.poll(() => tested).toBe(1);
+  await expect(page.locator('#log')).toContainText('SMB login and share connect OK');
+});
+
+test('merged FTP/SFTP/SMB card switches to SMB and hides other protocol fields', async ({ page }) => {
+  let saved = null;
+  const cfg = {
+    enabled: true,
+    provider: 'ftp',
+    ftp: { host: 'ps5.local', port: 21, user: 'ps5', pass: '', remote_path: '/' },
+    sftp: { host: '', port: 22, user: '', pass: '', remote_path: '/' },
+    smb: { host: '', share: '', user: '', pass: '', remote_path: '/' },
+    backup_targets: { ftp: { enabled: true }, sftp: { enabled: false }, smb: { enabled: false }, local: { enabled: false }, usb: { enabled: false } },
+  };
+  await openApp(page, {
+    '/api/settings/cloud': async route => {
+      if (route.request().method() === 'POST') {
+        saved = route.request().postDataJSON();
+        return json(route, { ok: true });
+      }
+      return json(route, { config: cfg });
+    },
+    '/api/cloud/auto_status': route => json(route, { running: false }),
+    '/api/cloud/queue': route => json(route, { items: [] }),
+  });
+  await page.evaluate(() => switchTab('settings'));
+  await expect(page.locator('#setFtpSftpProto')).toHaveValue('ftp');
+  await page.selectOption('#setFtpSftpProto', 'smb');
+  await expect(page.locator('#smbProtoBody')).toBeVisible();
+  await expect(page.locator('#ftpProtoBody')).toBeHidden();
+  await expect(page.locator('#sftpProtoBody')).toBeHidden();
+  await page.locator('#setSmbHost').fill('nas.local');
+  await page.locator('#setSmbShare').fill('saves');
+  await page.getByRole('button', { name: 'Save Settings' }).click();
+  await expect.poll(() => saved).not.toBeNull();
+  expect(saved.backup_targets.smb.enabled).toBe(true);
+  expect(saved.backup_targets.ftp.enabled).toBe(false);
+  expect(saved.backup_targets.sftp.enabled).toBe(false);
+
+  await page.locator('#setTargetFtpSftp').uncheck();
+  await expect(page.locator('#smbProtoBody')).toBeHidden();
+  await page.getByRole('button', { name: 'Save Settings' }).click();
+  await expect.poll(() => saved && saved.backup_targets.smb.enabled).toBe(false);
+  expect(saved.backup_targets.smb.enabled).toBe(false);
+  expect(saved.backup_targets.ftp.enabled).toBe(false);
+  expect(saved.backup_targets.sftp.enabled).toBe(false);
+});
+
+test('SMB test failure and progress/config-error labels are mapped', async ({ page }) => {
+  const cfg = {
+    enabled: true,
+    provider: 'ftp',
+    smb: { host: '', share: '', user: '', pass: '', remote_path: '/' },
+    backup_targets: { smb: { enabled: true }, ftp: { enabled: false }, sftp: { enabled: false } },
+  };
+  await openApp(page, {
+    '/api/settings/cloud': route => json(route, { config: cfg }),
+    '/api/cloud/test_smb': route => json(route, {
+      ok: false,
+      stage: 'config',
+      error: 'SMB host and share are required',
+    }),
+    '/api/cloud/auto_status': route => json(route, { running: false }),
+    '/api/cloud/queue': route => json(route, { items: [] }),
+  });
+  await page.evaluate(() => switchTab('settings'));
+  await page.getByRole('button', { name: 'Test SMB' }).click();
+  await expect(page.locator('#log')).toContainText('SMB test failed (config): SMB host and share are required');
+  const res = await page.evaluate(() => ({
+    activity: cloudBackupActivity('SMB backup done (1/2)'),
+    failed: cloudBackupActivity('SMB backup failed (2/2)'),
+    err1: cloudConfigError('SMB host and share are required'),
+    err2: cloudConfigError('SMB backup target is not enabled'),
+  }));
+  expect(res.activity).toBe('SMB backup done (1/2)');
+  expect(res.failed).toBe('SMB backup failed (2/2)');
+  expect(res.err1).toBe('SMB host and share are required');
+  expect(res.err2).toBe('SMB backup target is not enabled');
+});
+
 test('SFTP progress labels and config errors are mapped', async ({ page }) => {
   await openApp(page, {
     '/api/cloud/test_sftp': route => json(route, {

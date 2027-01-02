@@ -70,8 +70,19 @@ size_t smb_ntlmv2_response(uint8_t *out, size_t out_cap,
                            const uint8_t *blob, size_t blob_len);
 
 /* Pick the highest dialect present in both `dialects` (server negotiate
- * context list, n entries) and the supported set {0x0202,0x0210,0x0300,0x0311}.
- * Returns 1 and stores it in *out, or 0 when there is no overlap. */
+ * context list, n entries) and the known dialect set
+ * {0x0202,0x0210,0x0300,0x0311}. Returns 1 and stores it in *out, or 0 when
+ * there is no overlap. (smb_negotiate currently advertises only
+ * {0x0202,0x0210,0x0300} to avoid 3.1.1 preauth contexts.) */
 int smb_pick_dialect(const uint16_t *dialects, int n, uint16_t *out);
+
+/* UTF-8 <-> UTF-16LE helpers used for SMB2 names and NTLM strings. */
+int smb_utf8_to_utf16le(const char *s, uint8_t *out, size_t cap);
+int smb_utf16le_to_utf8(const uint8_t *in, size_t bytes, char *out, size_t cap);
+
+/* Normalize a share-relative path to backslash-separated form with no
+ * leading/trailing separators; rejects ".." segments. Returns 0 or -1. */
+int smb_normalize_path(const char *in, char *out, size_t out_sz,
+                       char *err, size_t err_sz);
 
 #endif /* CMP_SMB_CODEC_H */

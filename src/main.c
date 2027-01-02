@@ -50,6 +50,7 @@
  #include "CMP/instance_control.h"
  #include "CMP/second_layer.h"
  #include "CMP/sftp.h"
+ #include "CMP/smb.h"
  #include "gdrive_direct.h"
 #include "garlicsaves.h"
 #ifndef GARLIC_VERSION
@@ -349,6 +350,7 @@
      int drive_enabled;
      int garlicsaves_enabled;
      int sftp_enabled;
+     int smb_enabled;
      int keep_last;
  } cloud_targets_config_t;
 
@@ -359,6 +361,7 @@
      int watch_title_count;
      cloud_ftp_config_t ftp;
      sftp_config_t sftp;
+     smb_config_t smb;
      cloud_drive_config_t drive;
      cloud_auto_config_t auto_backup;
      cloud_targets_config_t targets;
@@ -483,6 +486,17 @@
      json_get_object_string(json, "sftp", "remote_path", sftp->remote_path, sizeof(sftp->remote_path));
  }
 
+ /* SMB/NAS backup destination (port 445). Reads strictly from the "smb" object
+  * (never inherits legacy top-level FTP keys). user/pass may be empty for
+  * guest-only shares. */
+ static void cloud_read_smb_fields(const char *json, smb_config_t *smb) {
+     json_get_object_string(json, "smb", "host", smb->host, sizeof(smb->host));
+     json_get_object_string(json, "smb", "user", smb->user, sizeof(smb->user));
+     json_get_object_string(json, "smb", "pass", smb->pass, sizeof(smb->pass));
+     json_get_object_string(json, "smb", "share", smb->share, sizeof(smb->share));
+     json_get_object_string(json, "smb", "remote_path", smb->remote_path, sizeof(smb->remote_path));
+ }
+
  static void cloud_read_drive_fields(const char *json, cloud_drive_config_t *drive) {
      if (json_get_object_string(json, "google_drive", "mode", drive->mode, sizeof(drive->mode)) != 0)
          json_get_string(json, "mode", drive->mode, sizeof(drive->mode));
@@ -528,6 +542,7 @@
      cfg->targets.drive_enabled = json_get_object_bool_default(targets, "google_drive", "enabled", cfg->targets.drive_enabled);
      cfg->targets.garlicsaves_enabled = json_get_object_bool_default(targets, "garlicsaves", "enabled", 0);
      cfg->targets.sftp_enabled = json_get_object_bool_default(targets, "sftp", "enabled", cfg->targets.sftp_enabled);
+     cfg->targets.smb_enabled = json_get_object_bool_default(targets, "smb", "enabled", cfg->targets.smb_enabled);
  }
 
  static int json_get_watch_titles(const char *json, cloud_config_t *cfg) {
@@ -591,6 +606,7 @@
      snprintf(cfg->ftp.remote_path, sizeof(cfg->ftp.remote_path), "/");
      cfg->sftp.port = 22;
      snprintf(cfg->sftp.remote_path, sizeof(cfg->sftp.remote_path), "/");
+     snprintf(cfg->smb.remote_path, sizeof(cfg->smb.remote_path), "/");
      snprintf(cfg->drive.mode, sizeof(cfg->drive.mode), "browser");
      snprintf(cfg->drive.service_account.type, sizeof(cfg->drive.service_account.type), "service_account");
      snprintf(cfg->drive.service_account.token_uri, sizeof(cfg->drive.service_account.token_uri), "https://oauth2.googleapis.com/token");
@@ -638,6 +654,7 @@
      cfg->auto_backup.queue_for_browser_drive = json_get_object_bool_default(json, "auto_backup", "queue_for_browser_drive",
          json_get_bool_default(json, "queue_for_browser_drive", cfg->auto_backup.queue_for_browser_drive));
      cloud_read_sftp_fields(json, &cfg->sftp);
+     cloud_read_smb_fields(json, &cfg->smb);
      free(json);
 
      if (!cfg->enabled) return 0;
@@ -667,6 +684,12 @@
              return -7;
          }
      }
+     if (cfg->targets.smb_enabled) {
+         if (!cfg->smb.host[0] || !cfg->smb.share[0]) {
+             snprintf(err, err_sz, "SMB host and share are required");
+             return -8;
+         }
+     }
      if (cfg->targets.drive_enabled || strcmp(cfg->provider, "google_drive") == 0) {
          if (strcmp(cfg->drive.mode, "direct") != 0)
              snprintf(cfg->drive.mode, sizeof(cfg->drive.mode), "browser");
@@ -680,6 +703,8 @@
          snprintf(cfg->ftp.remote_path, sizeof(cfg->ftp.remote_path), "/");
      if (!cfg->sftp.remote_path[0])
          snprintf(cfg->sftp.remote_path, sizeof(cfg->sftp.remote_path), "/");
+     if (!cfg->smb.remote_path[0])
+         snprintf(cfg->smb.remote_path, sizeof(cfg->smb.remote_path), "/");
      if (!cfg->targets.local.path[0])
         snprintf(cfg->targets.local.path, sizeof(cfg->targets.local.path), BACKUP_DEFAULT_LOCAL_DIR);
      if (!cfg->targets.usb.path[0])
@@ -699,6 +724,7 @@
  static int cloud_config_to_json(const cloud_config_t *cfg, char *out, size_t out_sz, int redact) {
      char provider[64], ftp_host[512], ftp_user[256], ftp_pass[256], ftp_path[1024];
      char sftp_host[512], sftp_user[256], sftp_pass[256], sftp_path[1024];
+     char smb_host[512], smb_user[256], smb_pass[256], smb_share[256], smb_path[1024];
      char drive_mode[64], auth_mode[64], folder_id[512], client_id[512], client_secret[512], refresh_token[1024], access_token[4096];
      char local_path[2048], usb_path[2048];
      char sa_type[80], sa_project[256], sa_key_id[256], sa_key[8192], sa_email[512], sa_client_id[512];
@@ -712,6 +738,11 @@
      json_escape(cfg->sftp.user, sftp_user, sizeof(sftp_user));
      json_escape(redact && cfg->sftp.pass[0] ? "********" : cfg->sftp.pass, sftp_pass, sizeof(sftp_pass));
      json_escape(cfg->sftp.remote_path, sftp_path, sizeof(sftp_path));
+     json_escape(cfg->smb.host, smb_host, sizeof(smb_host));
+     json_escape(cfg->smb.user, smb_user, sizeof(smb_user));
+     json_escape(redact && cfg->smb.pass[0] ? "********" : cfg->smb.pass, smb_pass, sizeof(smb_pass));
+     json_escape(cfg->smb.share, smb_share, sizeof(smb_share));
+     json_escape(cfg->smb.remote_path, smb_path, sizeof(smb_path));
      json_escape(cfg->drive.mode, drive_mode, sizeof(drive_mode));
      json_escape(cfg->drive.auth_mode, auth_mode, sizeof(auth_mode));
      json_escape(cfg->drive.folder_id, folder_id, sizeof(folder_id));
@@ -766,6 +797,13 @@
          "    \"pass\": \"%s\",\n"
          "    \"remote_path\": \"%s\"\n"
          "  },\n"
+         "  \"smb\": {\n"
+         "    \"host\": \"%s\",\n"
+         "    \"user\": \"%s\",\n"
+         "    \"pass\": \"%s\",\n"
+         "    \"share\": \"%s\",\n"
+         "    \"remote_path\": \"%s\"\n"
+         "  },\n"
          "  \"auto_backup\": {\n"
          "    \"enabled\": %s,\n"
          "    \"auto_enabled\": %s,\n"
@@ -781,6 +819,7 @@
          "    \"usb\": { \"enabled\": %s, \"path\": \"%s\" },\n"
          "    \"ftp\": { \"enabled\": %s },\n"
          "    \"sftp\": { \"enabled\": %s },\n"
+         "    \"smb\": { \"enabled\": %s },\n"
          "    \"google_drive\": { \"enabled\": %s },\n"
          "    \"garlicsaves\": { \"enabled\": %s }\n"
          "  },\n"
@@ -810,6 +849,7 @@
          ftp_host, cfg->ftp.port, ftp_user, ftp_pass, ftp_path,
          cfg->ftp.use_tls ? "true" : "false",
          sftp_host, cfg->sftp.port, sftp_user, sftp_pass, sftp_path,
+         smb_host, smb_user, smb_pass, smb_share, smb_path,
          cfg->auto_backup.enabled ? "true" : "false",
          cfg->auto_backup.enabled ? "true" : "false",
          cfg->auto_backup.poll_seconds,
@@ -822,6 +862,7 @@
          cfg->targets.usb.enabled ? "true" : "false", usb_path,
          cfg->targets.ftp_enabled ? "true" : "false",
          cfg->targets.sftp_enabled ? "true" : "false",
+         cfg->targets.smb_enabled ? "true" : "false",
          cfg->targets.drive_enabled ? "true" : "false",
          cfg->targets.garlicsaves_enabled ? "true" : "false",
          drive_mode, auth_mode, folder_id, client_id, client_secret, refresh_token, access_token,
@@ -836,6 +877,8 @@
              snprintf(dst->ftp.pass, sizeof(dst->ftp.pass), "%s", old_cfg->ftp.pass);
          if (is_redacted_secret(dst->sftp.pass))
              snprintf(dst->sftp.pass, sizeof(dst->sftp.pass), "%s", old_cfg->sftp.pass);
+         if (is_redacted_secret(dst->smb.pass))
+             snprintf(dst->smb.pass, sizeof(dst->smb.pass), "%s", old_cfg->smb.pass);
          if (is_redacted_secret(dst->drive.client_secret))
              snprintf(dst->drive.client_secret, sizeof(dst->drive.client_secret), "%s", old_cfg->drive.client_secret);
          if (is_redacted_secret(dst->drive.refresh_token))
@@ -858,6 +901,7 @@
      snprintf(cfg->ftp.remote_path, sizeof(cfg->ftp.remote_path), "/");
      cfg->sftp.port = 22;
      snprintf(cfg->sftp.remote_path, sizeof(cfg->sftp.remote_path), "/");
+     snprintf(cfg->smb.remote_path, sizeof(cfg->smb.remote_path), "/");
      cfg->auto_backup.poll_seconds = 5;
      cfg->auto_backup.settle_seconds = 15;
      cfg->auto_backup.queue_for_browser_drive = 1;
@@ -894,6 +938,7 @@
      cfg->auto_backup.queue_for_browser_drive = json_get_object_bool_default(json, "auto_backup", "queue_for_browser_drive",
          json_get_bool_default(json, "queue_for_browser_drive", cfg->auto_backup.queue_for_browser_drive));
      cloud_read_sftp_fields(json, &cfg->sftp);
+     cloud_read_smb_fields(json, &cfg->smb);
 
      if (strcmp(cfg->provider, "google_drive") != 0)
          snprintf(cfg->provider, sizeof(cfg->provider), "ftp");
@@ -913,10 +958,18 @@
              return -3;
          }
      }
+     if (cfg->targets.smb_enabled) {
+         if (!cfg->smb.host[0] || !cfg->smb.share[0]) {
+             snprintf(err, err_sz, "SMB host and share are required");
+             return -1;
+         }
+     }
      if (!cfg->ftp.remote_path[0])
          snprintf(cfg->ftp.remote_path, sizeof(cfg->ftp.remote_path), "/");
      if (!cfg->sftp.remote_path[0])
          snprintf(cfg->sftp.remote_path, sizeof(cfg->sftp.remote_path), "/");
+     if (!cfg->smb.remote_path[0])
+         snprintf(cfg->smb.remote_path, sizeof(cfg->smb.remote_path), "/");
      if (!cfg->targets.local.path[0])
         snprintf(cfg->targets.local.path, sizeof(cfg->targets.local.path), BACKUP_DEFAULT_LOCAL_DIR);
      if (!cfg->targets.usb.path[0])
@@ -3418,6 +3471,16 @@ static int cloud_drive_progress(uint64_t sent, uint64_t total, void *user) {
      snprintf(out, out_sz, "%s/%s/%s", base, title_id, uid);
  }
 
+ static void cloud_smb_remote_dir(const cloud_config_t *cfg, const char *title_id,
+                                  const char *user_id, char *out, size_t out_sz) {
+     const char *uid = (user_id && user_id[0]) ? user_id : "system";
+     char base[512];
+     snprintf(base, sizeof(base), "%s", cfg->smb.remote_path[0] ? cfg->smb.remote_path : "/");
+     size_t len = strlen(base);
+     while (len > 1 && (base[len - 1] == '/' || base[len - 1] == '\\')) base[--len] = 0;
+     snprintf(out, out_sz, "%s/%s/%s", base, title_id, uid);
+ }
+
  static void cloud_backup_file_dir(const char *base_path, const char *title_id,
                                    const char *user_id, char *out, size_t out_sz) {
      const char *uid = (user_id && user_id[0]) ? user_id : "all";
@@ -3698,6 +3761,29 @@ static int cloud_upload_zip_sftp(const cloud_config_t *cfg, const char *remote_d
     int ok = sftp_put_fd(s, remote_path, fd, err, err_sz) == 0;
     close(fd);
     sftp_close(s);
+    return ok ? 0 : -1;
+}
+
+static int cloud_upload_zip_smb(const cloud_config_t *cfg, const char *remote_dir,
+                                const char *remote_name, const char *stage_path,
+                                char *err, size_t err_sz) {
+    smb_session_t *s = smb_open(&cfg->smb, err, err_sz);
+    if (!s) return -1;
+    if (smb_mkdirs(s, remote_dir, err, err_sz) < 0) {
+        smb_close(s);
+        return -1;
+    }
+    char remote_path[1024];
+    snprintf(remote_path, sizeof(remote_path), "%s/%s", remote_dir, remote_name);
+    int fd = open(stage_path, O_RDONLY);
+    if (fd < 0) {
+        smb_close(s);
+        snprintf(err, err_sz, "Cannot read staging ZIP");
+        return -1;
+    }
+    int ok = smb_put_fd(s, remote_path, fd, err, err_sz) == 0;
+    close(fd);
+    smb_close(s);
     return ok ? 0 : -1;
 }
 
@@ -4178,6 +4264,7 @@ static int auto_get_running_title(char *title_id, size_t title_sz, int *out_app_
      }
      if (cfg->targets.garlicsaves_enabled || cfg->targets.local.enabled ||
          cfg->targets.usb.enabled || cfg->targets.ftp_enabled ||
+         cfg->targets.sftp_enabled || cfg->targets.smb_enabled ||
          (cfg->targets.drive_enabled && strcmp(cfg->drive.mode, "direct") == 0) ||
          (cfg->targets.drive_enabled && cfg->auto_backup.queue_for_browser_drive &&
           strcmp(cfg->drive.mode, "browser") == 0)) {
@@ -4469,6 +4556,7 @@ static int auto_get_running_title(char *title_id, size_t title_sz, int *out_app_
         if (cfg.targets.usb.enabled) target_total++;
         if (cfg.targets.ftp_enabled) target_total++;
         if (cfg.targets.sftp_enabled) target_total++;
+        if (cfg.targets.smb_enabled) target_total++;
         if (drive_queue_enabled) target_total++;
         if (drive_direct_enabled) target_total++;
         if (cfg.targets.garlicsaves_enabled) target_total++;
@@ -4571,6 +4659,29 @@ static int auto_get_running_title(char *title_id, size_t title_sz, int *out_app_
             snprintf(step_msg, sizeof(step_msg), "SFTP backup %s (%d/%d)",
                      ok ? "done" : "failed", target_done, target_total);
             cloud_set_step(35 + (target_done * 60 / target_total), step_msg, sftp_full);
+            notify("Garlic SaveMgr: %s", step_msg);
+        }
+
+        if (stage_path[0] && cfg.targets.smb_enabled) {
+            target_err[0] = 0;
+            target_done++;
+            char smb_dir[768] = {0}, smb_full[1024] = {0};
+            cloud_smb_remote_dir(&cfg, target_title, target_user, smb_dir, sizeof(smb_dir));
+            snprintf(smb_full, sizeof(smb_full), "%s/%s", smb_dir, remote_name);
+            int ok = cloud_upload_zip_smb(&cfg, smb_dir, remote_name, stage_path,
+                                          target_err, sizeof(target_err)) == 0;
+            if (ok) {
+                success_count++;
+                snprintf(all_paths + strlen(all_paths), sizeof(all_paths) - strlen(all_paths),
+                         "%ssmb:%s", all_paths[0] ? "; " : "", smb_full);
+            } else {
+                fail_count++;
+                snprintf(err + strlen(err), sizeof(err) - strlen(err), "%ssmb: %s",
+                         err[0] ? "; " : "", target_err);
+            }
+            snprintf(step_msg, sizeof(step_msg), "SMB backup %s (%d/%d)",
+                     ok ? "done" : "failed", target_done, target_total);
+            cloud_set_step(35 + (target_done * 60 / target_total), step_msg, smb_full);
             notify("Garlic SaveMgr: %s", step_msg);
         }
 
@@ -5398,6 +5509,51 @@ static void gs_local_response(int sock, const char *status, const char *body);
      http_json(sock, json);
  }
 
+ static void cloud_send_test_smb(int sock) {
+     cloud_config_t cfg;
+     char err[512] = {0};
+     if (net_init_once() < 0) {
+         http_json(sock, "{\"ok\":false,\"stage\":\"net\",\"error\":\"PS5 network init (sceNetInit) failed\"}");
+         return;
+     }
+     if (cloud_load_config(&cfg, err, sizeof(err)) < 0) {
+         char eesc[512], json[768];
+         json_escape(err, eesc, sizeof(eesc));
+         snprintf(json, sizeof(json), "{\"ok\":false,\"stage\":\"config\",\"error\":\"%s\"}", eesc);
+         http_json(sock, json);
+         return;
+     }
+     if (!cfg.enabled) {
+         http_json(sock, "{\"ok\":false,\"stage\":\"config\",\"error\":\"Cloud backup is disabled\"}");
+         return;
+     }
+     if (!cfg.targets.smb_enabled) {
+         http_json(sock, "{\"ok\":false,\"stage\":\"config\",\"error\":\"SMB backup target is not enabled\"}");
+         return;
+     }
+     smb_session_t *s = smb_open(&cfg.smb, err, sizeof(err));
+     if (!s) {
+         char hesc[512], shesc[256], eesc[512], json[1400];
+         json_escape(cfg.smb.host, hesc, sizeof(hesc));
+         json_escape(cfg.smb.share, shesc, sizeof(shesc));
+         json_escape(err, eesc, sizeof(eesc));
+         snprintf(json, sizeof(json),
+             "{\"ok\":false,\"stage\":\"connect\",\"host\":\"%s\",\"share\":\"%s\",\"error\":\"%s\"}",
+             hesc, shesc, eesc);
+         http_json(sock, json);
+         return;
+     }
+     smb_close(s);
+     char hesc[512], shesc[256], json[1024];
+     json_escape(cfg.smb.host, hesc, sizeof(hesc));
+     json_escape(cfg.smb.share, shesc, sizeof(shesc));
+     snprintf(json, sizeof(json),
+         "{\"ok\":true,\"host\":\"%s\",\"share\":\"%s\","
+         "\"message\":\"SMB login and share connect OK\"}",
+         hesc, shesc);
+     http_json(sock, json);
+ }
+
  static void cloud_sftp_reset_hostkey(int sock, const char *req) {
      if (!gs_local_request(sock, req)) {
          gs_local_response(sock, "403 Forbidden", "{\"ok\":false,\"error\":\"Use the PS5 web interface.\"}");
@@ -5991,6 +6147,12 @@ static void gs_local_action(int sock, const char *method, const char *url, const
 
      if (strcmp(method, "GET") == 0 && strcmp(url, "/api/cloud/test_sftp") == 0) {
          cloud_send_test_sftp(sock);
+         close(sock);
+         return NULL;
+     }
+
+     if (strcmp(method, "GET") == 0 && strcmp(url, "/api/cloud/test_smb") == 0) {
+         cloud_send_test_smb(sock);
          close(sock);
          return NULL;
      }
