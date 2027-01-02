@@ -1673,10 +1673,10 @@ test('SMB settings save, guest credentials, and test connect', async ({ page }) 
     '/api/cloud/queue': route => json(route, { items: [] }),
   });
   await page.evaluate(() => switchTab('settings'));
-  await expect(page.locator('#setFtpSftpProto')).toHaveValue('smb');
-  await expect(page.locator('#smbProtoBody')).toBeVisible();
-  await expect(page.locator('#ftpProtoBody')).toBeHidden();
-  await expect(page.locator('#sftpProtoBody')).toBeHidden();
+  await expect(page.locator('#setTargetSmb')).toBeChecked();
+  await expect(page.locator('#smbSettings')).toBeVisible();
+  await expect(page.locator('#setTargetFtpSftp')).not.toBeChecked();
+  await expect(page.locator('#ftpsftpSettings')).toBeHidden();
   await expect(page.locator('#setSmbHost')).toHaveValue('nas.local');
   await expect(page.locator('#setSmbShare')).toHaveValue('backups');
   await expect(page.locator('#setSmbUser')).toHaveValue('');
@@ -1702,7 +1702,7 @@ test('SMB settings save, guest credentials, and test connect', async ({ page }) 
   await expect(page.locator('#log')).toContainText('SMB login and share connect OK');
 });
 
-test('merged FTP/SFTP/SMB card switches to SMB and hides other protocol fields', async ({ page }) => {
+test('SMB card is separate from FTP/SFTP card and saves independently', async ({ page }) => {
   let saved = null;
   const cfg = {
     enabled: true,
@@ -1724,25 +1724,33 @@ test('merged FTP/SFTP/SMB card switches to SMB and hides other protocol fields',
     '/api/cloud/queue': route => json(route, { items: [] }),
   });
   await page.evaluate(() => switchTab('settings'));
+  /* FTP/SFTP card only offers FTP and SFTP; SMB is its own collapsed card. */
   await expect(page.locator('#setFtpSftpProto')).toHaveValue('ftp');
-  await page.selectOption('#setFtpSftpProto', 'smb');
-  await expect(page.locator('#smbProtoBody')).toBeVisible();
-  await expect(page.locator('#ftpProtoBody')).toBeHidden();
-  await expect(page.locator('#sftpProtoBody')).toBeHidden();
+  expect(await page.locator('#setFtpSftpProto option').evaluateAll(opts => opts.map(o => o.value)))
+    .toEqual(['ftp', 'sftp']);
+  await expect(page.locator('#setTargetFtpSftp')).toBeChecked();
+  await expect(page.locator('#ftpProtoBody')).toBeVisible();
+  await expect(page.locator('#setTargetSmb')).not.toBeChecked();
+  await expect(page.locator('#smbSettings')).toBeHidden();
+
+  await page.locator('#setTargetSmb').check();
+  await expect(page.locator('#smbSettings')).toBeVisible();
+  await expect(page.locator('#ftpProtoBody')).toBeVisible();
   await page.locator('#setSmbHost').fill('nas.local');
   await page.locator('#setSmbShare').fill('saves');
   await page.getByRole('button', { name: 'Save Settings' }).click();
   await expect.poll(() => saved).not.toBeNull();
   expect(saved.backup_targets.smb.enabled).toBe(true);
-  expect(saved.backup_targets.ftp.enabled).toBe(false);
+  expect(saved.backup_targets.ftp.enabled).toBe(true);
   expect(saved.backup_targets.sftp.enabled).toBe(false);
 
-  await page.locator('#setTargetFtpSftp').uncheck();
-  await expect(page.locator('#smbProtoBody')).toBeHidden();
+  saved = null;
+  await page.locator('#setTargetSmb').uncheck();
+  await expect(page.locator('#smbSettings')).toBeHidden();
   await page.getByRole('button', { name: 'Save Settings' }).click();
-  await expect.poll(() => saved && saved.backup_targets.smb.enabled).toBe(false);
+  await expect.poll(() => saved).not.toBeNull();
   expect(saved.backup_targets.smb.enabled).toBe(false);
-  expect(saved.backup_targets.ftp.enabled).toBe(false);
+  expect(saved.backup_targets.ftp.enabled).toBe(true);
   expect(saved.backup_targets.sftp.enabled).toBe(false);
 });
 
@@ -1764,6 +1772,8 @@ test('SMB test failure and progress/config-error labels are mapped', async ({ pa
     '/api/cloud/queue': route => json(route, { items: [] }),
   });
   await page.evaluate(() => switchTab('settings'));
+  await expect(page.locator('#setTargetSmb')).toBeChecked();
+  await expect(page.locator('#smbSettings')).toBeVisible();
   await page.getByRole('button', { name: 'Test SMB' }).click();
   await expect(page.locator('#log')).toContainText('SMB test failed (config): SMB host and share are required');
   const res = await page.evaluate(() => ({

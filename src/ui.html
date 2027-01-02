@@ -2691,16 +2691,16 @@ async function renderSettings() {
       + help(t('settings.smb_guest_help', 'Leave user and password blank for guest access.'))
       + btnRow('<button class="btn" onclick="testCloudSettingsSmb()">' + t('settings.test_smb', 'Test SMB') + '</button>');
 
-    /* Merged FTP/SFTP/SMB card: one enable checkbox plus a protocol select; only
-       one protocol can be enabled at a time. Legacy ftp-provider configs map to FTP. */
+    /* Merged FTP/SFTP card: one enable checkbox plus a protocol select; only one
+       protocol can be enabled at a time. Legacy ftp-provider configs map to FTP.
+       SMB is a separate destination card below. */
     const ftpSftpLegacyOn = ftpTarget.enabled || (!targets.ftp && cfg.provider === 'ftp');
-    const ftpSftpOn = ftpSftpLegacyOn || sftpTarget.enabled || smbTarget.enabled;
-    const ftpSftpProto = ftpSftpLegacyOn ? 'ftp' : (sftpTarget.enabled ? 'sftp' : (smbTarget.enabled ? 'smb' : 'sftp'));
+    const ftpSftpOn = ftpSftpLegacyOn || sftpTarget.enabled;
+    const ftpSftpProto = ftpSftpLegacyOn ? 'ftp' : 'sftp';
     const ftpSftpBody = lbl(t('settings.protocol', 'Protocol'))
-      + sel('setFtpSftpProto', [['ftp', 'FTP'], ['sftp', 'SFTP'], ['smb', 'SMB']], ftpSftpProto)
+      + sel('setFtpSftpProto', [['ftp', 'FTP'], ['sftp', 'SFTP']], ftpSftpProto)
       + '<div id="ftpProtoBody">' + ftpBody + '</div>'
-      + '<div id="sftpProtoBody">' + sftpBody + '</div>'
-      + '<div id="smbProtoBody">' + smbBody + '</div>';
+      + '<div id="sftpProtoBody">' + sftpBody + '</div>';
 
     const driveBody = lbl(t('settings.mode', 'Mode'))
       + sel('setDriveMode', [['browser', t('settings.browser_assisted', 'Browser Assisted')], ['direct', t('settings.direct_ps5', 'Direct from PS5 (HTTPS)')]], gd.mode || 'browser')
@@ -2744,7 +2744,8 @@ async function renderSettings() {
           + btnRow('<button class="btn" id="garlicConnect" onclick="garlicConnection(\'connect\')">' + t('garlic.connect', 'Connect GarlicSaves') + '</button>'
             + '<button class="btn" id="garlicDisconnect" onclick="garlicConnection(\'disconnect\')">' + t('garlic.disconnect', 'Disconnect') + '</button>'
             + '<button class="btn" onclick="switchTab(\'import\');garlicBrowse()">' + t('garlic.browse', 'Browse backups') + '</button>'))
-      + dest('ftpsftp', 'setTargetFtpSftp', ftpSftpOn, 'FTP / SFTP / SMB', ftpSftpBody)
+      + dest('ftpsftp', 'setTargetFtpSftp', ftpSftpOn, 'FTP / SFTP', ftpSftpBody)
+      + dest('smb', 'setTargetSmb', !!smbTarget.enabled, 'SMB', smbBody)
       + dest('drive', 'setTargetDrive', driveTarget.enabled || (!targets.google_drive && cfg.provider === 'google_drive'), t('settings.drive_target', 'Google Drive'), driveBody)
       + dest('usb', 'setTargetUsb', usbTarget.enabled, t('settings.usb_folder', 'USB folder'),
           settingsInput('setTargetUsbPath', t('settings.usb_folder', 'USB Folder'), usbTarget.path || '/mnt/usb0/garlic-backups'))
@@ -2785,15 +2786,14 @@ function updateSettingsVisibility() {
   const on = (id) => !!($(id) && $(id).checked);
   const show = (id, v) => { if ($(id)) $(id).style.display = v ? 'block' : 'none'; };
   /* Each destination card expands only while its checkbox is on. */
-  [['garlicsaves', 'setTargetGarlicSaves'], ['ftpsftp', 'setTargetFtpSftp'], ['drive', 'setTargetDrive'], ['usb', 'setTargetUsb'], ['local', 'setTargetLocal']].forEach(([k, id]) => {
+  [['garlicsaves', 'setTargetGarlicSaves'], ['ftpsftp', 'setTargetFtpSftp'], ['smb', 'setTargetSmb'], ['drive', 'setTargetDrive'], ['usb', 'setTargetUsb'], ['local', 'setTargetLocal']].forEach(([k, id]) => {
     show(k + 'Settings', on(id));
     if ($(k + 'Chevron')) $(k + 'Chevron').textContent = on(id) ? '▼' : '▶';
   });
-  /* Merged FTP/SFTP/SMB card: only the selected protocol's fields are visible. */
+  /* Merged FTP/SFTP card: only the selected protocol's fields are visible. */
   const ftpSftpProto = $('setFtpSftpProto') ? $('setFtpSftpProto').value : 'ftp';
   show('ftpProtoBody', on('setTargetFtpSftp') && ftpSftpProto === 'ftp');
   show('sftpProtoBody', on('setTargetFtpSftp') && ftpSftpProto === 'sftp');
-  show('smbProtoBody', on('setTargetFtpSftp') && ftpSftpProto === 'smb');
   if (on('setTargetGarlicSaves') && !$('garlicStatus').textContent) garlicConnection('list');
   const direct = m === 'direct';
   /* Direct mode only uses the OAuth refresh flow; browser-only options are hidden. */
@@ -2874,7 +2874,7 @@ async function saveCloudSettings() {
       },
       ftp: { enabled: $('setTargetFtpSftp').checked && $('setFtpSftpProto').value === 'ftp' },
       sftp: { enabled: $('setTargetFtpSftp').checked && $('setFtpSftpProto').value === 'sftp' },
-      smb: { enabled: $('setTargetFtpSftp').checked && $('setFtpSftpProto').value === 'smb' },
+      smb: { enabled: $('setTargetSmb').checked },
       garlicsaves: { enabled: $('setTargetGarlicSaves').checked },
       google_drive: { enabled: $('setTargetDrive').checked },
       keep_last: Math.min(1000, Math.max(0, parseInt($('setTargetKeepLast').value || '0', 10) || 0))

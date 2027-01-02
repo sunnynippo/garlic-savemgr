@@ -307,8 +307,9 @@ Samba loopback checks:
 
 ### UI Tests (Playwright)
 - **56/56 passed (19.9s)** — includes new SMB settings save (guest credentials,
-  empty user/pass), Test SMB success, merged FTP/SFTP/SMB protocol switch and
-  visibility, SMB test-failure/progress-label/config-error mappings.
+  empty user/pass), Test SMB success, separate SMB destination card
+  visibility/save independence from the merged FTP/SFTP card, SMB
+  test-failure/progress-label/config-error mappings.
 
 ### PS5 Payload ELF Build
 - `make clean && make PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk` → `garlic-savemgr.elf`
